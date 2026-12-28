@@ -32,6 +32,16 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { SettingsHeader } from "./SettingsHeader";
 
+/** MIME types Android's SAF picker accepts; non-standard font types break the intent. */
+const FONT_MIME_TYPES = [
+  "application/x-font-ttf",
+  "application/x-font-otf",
+  "application/octet-stream",
+  "*/*",
+];
+
+const FONT_EXTENSION_RE = /\.(ttf|otf|woff|woff2)$/i;
+
 export default function FontSettingsScreen() {
   const { t, i18n } = useTranslation();
   const colors = useColors();
@@ -112,16 +122,11 @@ export default function FontSettingsScreen() {
     setImporting(true);
     try {
       const result = await DocumentPicker.getDocumentAsync({
-        type: [
-          "application/font-sfnt",
-          "application/x-font-ttf",
-          "application/x-font-otf",
-          "font/ttf",
-          "font/otf",
-          "font/woff",
-          "font/woff2",
-          "*/*",
-        ],
+        // Android's document picker fails to resolve the intent when handed
+        // non-standard MIME types (font/ttf, application/font-sfnt, ...), which
+        // made the picker reject before any file was chosen. Use types SAF
+        // reliably understands and validate the extension after picking.
+        type: FONT_MIME_TYPES,
         copyToCacheDirectory: true,
       });
 
@@ -133,6 +138,18 @@ export default function FontSettingsScreen() {
       const file = result.assets[0];
       const fileName = file.name || "font.ttf";
       const nameWithoutExt = fileName.replace(/\.(ttf|otf|woff|woff2)$/i, "");
+
+      if (!FONT_EXTENSION_RE.test(fileName)) {
+        Alert.alert(
+          t("fonts.error", "错误"),
+          t(
+            "fonts.unsupportedFormat",
+            "Unsupported file format. Choose a TTF / OTF / WOFF / WOFF2 font file.",
+          ),
+        );
+        setImporting(false);
+        return;
+      }
 
       setPendingFontFile({ uri: file.uri, name: fileName });
       setFontNameInput(nameWithoutExt);

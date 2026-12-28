@@ -159,6 +159,7 @@
     "empty": "暂无自定义字体",
     "emptyHint": "点击上方按钮导入字体文件",
     "pickError": "选择字体文件失败",
+    "unsupportedFormat": "不支持的文件格式，请选择 TTF / OTF / WOFF / WOFF2 字体文件",
     "importError": "导入字体失败",
     "imported": "导入成功",
     "importedDesc": "字体 \"{{name}}\" 已导入",

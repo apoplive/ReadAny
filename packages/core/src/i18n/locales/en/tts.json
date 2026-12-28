@@ -159,6 +159,7 @@
     "empty": "No custom fonts",
     "emptyHint": "Click the button above to import a font file",
     "pickError": "Failed to pick font file",
+    "unsupportedFormat": "Unsupported file format. Choose a TTF / OTF / WOFF / WOFF2 font file.",
     "importError": "Failed to import font",
     "imported": "Imported",
     "importedDesc": "Font \"{{name}}\" has been imported",
