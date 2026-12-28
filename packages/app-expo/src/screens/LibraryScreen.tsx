@@ -24,6 +24,7 @@ import { useResponsiveLayout } from "@/hooks/use-responsive-layout";
 import { openMobileBook } from "@/lib/library/open-mobile-book";
 import { setCallback, setExtractorRef } from "@/lib/rag/auto-vectorize-service";
 import type { RootStackParamList } from "@/navigation/RootNavigator";
+import { CalibreConnectSheet } from "@/screens/library/CalibreConnectSheet";
 import { WebDavConnectSheet } from "@/screens/library/WebDavConnectSheet";
 import { WebDavImportSourceSheet } from "@/screens/library/WebDavImportSourceSheet";
 import { useLibraryStore } from "@/stores/library-store";
@@ -44,6 +45,7 @@ import {
   getPlatformService,
 } from "@readany/core";
 import { setFallbackContentProvider } from "@readany/core/ai";
+import type { CalibreWebClient } from "@readany/core/import/calibre-web-client";
 import { onLibraryChanged } from "@readany/core/events/library-events";
 import { useSyncStore } from "@readany/core/stores";
 import { SYNC_SECRET_KEYS } from "@readany/core/sync/sync-backend";
@@ -178,6 +180,7 @@ export function LibraryScreen() {
     height: number;
   } | null>(null);
   const [temporaryWebDavOpen, setTemporaryWebDavOpen] = useState(false);
+  const [calibreConnectOpen, setCalibreConnectOpen] = useState(false);
   const [isPickingImport, setIsPickingImport] = useState(false);
   const [pendingLocalImport, setPendingLocalImport] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
@@ -551,6 +554,23 @@ export function LibraryScreen() {
       await service.testConnection();
       setTemporaryWebDavOpen(false);
       nav.navigate("WebDavImportBrowser", { source });
+    },
+    [nav],
+  );
+
+  const handleOpenCalibreWeb = useCallback(() => {
+    setSourceSheetOpen(false);
+    setCalibreConnectOpen(true);
+  }, []);
+
+  const handleCalibreConnected = useCallback(
+    (_client: CalibreWebClient, credentials: { address: string; username: string; password: string }) => {
+      setCalibreConnectOpen(false);
+      nav.navigate("CalibreImportBrowser", {
+        address: credentials.address,
+        username: credentials.username,
+        password: credentials.password,
+      });
     },
     [nav],
   );
@@ -1176,11 +1196,17 @@ export function LibraryScreen() {
         onPickLocal={handlePickLocalFromSourceMenu}
         onPickSavedWebDav={() => void handleOpenSavedWebDav()}
         onPickTemporaryWebDav={handleOpenTemporaryWebDav}
+        onPickCalibreWeb={handleOpenCalibreWeb}
       />
       <WebDavConnectSheet
         visible={temporaryWebDavOpen}
         onClose={() => setTemporaryWebDavOpen(false)}
         onSubmit={handleConnectTemporaryWebDav}
+      />
+      <CalibreConnectSheet
+        visible={calibreConnectOpen}
+        onClose={() => setCalibreConnectOpen(false)}
+        onConnected={handleCalibreConnected}
       />
       <GroupPickerSheet
         visible={showGroupPicker}

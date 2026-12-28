@@ -35,6 +35,7 @@ interface WebDavImportSourceSheetProps {
   onPickLocal: () => void;
   onPickSavedWebDav: () => void;
   onPickTemporaryWebDav: () => void;
+  onPickCalibreWeb: () => void;
 }
 
 export function WebDavImportSourceSheet({
@@ -47,6 +48,7 @@ export function WebDavImportSourceSheet({
   onPickLocal,
   onPickSavedWebDav,
   onPickTemporaryWebDav,
+  onPickCalibreWeb,
 }: WebDavImportSourceSheetProps) {
   const { t } = useTranslation();
   const colors = useColors();
@@ -193,6 +195,23 @@ export function WebDavImportSourceSheet({
                 <View style={s.optionText}>
                   <Text style={s.optionTitle}>
                     {t("library.importSourceTemporaryWebDav", "连接其他 WebDAV")}
+                  </Text>
+                </View>
+                <ChevronRightIcon size={16} color={colors.mutedForeground} />
+              </TouchableOpacity>
+              <View style={s.separator} />
+
+              <TouchableOpacity
+                style={s.optionCard}
+                onPress={onPickCalibreWeb}
+                activeOpacity={0.85}
+              >
+                <View style={s.iconWrap}>
+                  <GlobeIcon size={18} color={colors.primary} />
+                </View>
+                <View style={s.optionText}>
+                  <Text style={s.optionTitle}>
+                    {t("library.calibre.title", "从 calibre-web 导入")}
                   </Text>
                 </View>
                 <ChevronRightIcon size={16} color={colors.mutedForeground} />
