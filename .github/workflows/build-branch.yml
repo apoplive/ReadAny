@@ -83,7 +83,15 @@ jobs:
 
       - name: Build Tauri app
         working-directory: packages/app
-        run: pnpm tauri build
+        run: pnpm tauri build 2>&1 | tee /tmp/tauri-build.log
+        shell: bash
+
+      - name: Surface build error (on failure)
+        if: failure()
+        shell: bash
+        run: |
+          echo "::error title=Tauri build log tail::$(tail -c 1500 /tmp/tauri-build.log | tr '\n' ' ' | head -c 900)"
+          tail -120 /tmp/tauri-build.log
 
       - name: Upload Windows installers
         uses: actions/upload-artifact@v4
