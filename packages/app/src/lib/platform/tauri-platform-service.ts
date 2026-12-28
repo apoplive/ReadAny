@@ -195,12 +195,14 @@ export class TauriPlatformService implements IPlatformService {
       onDownloadProgress: _onDownloadProgress,
       ...fetchOptions
     } = options ?? {};
+    const redirectOptions = fetchOptions.redirect === "error" ? { maxRedirections: 0 } : {};
     const tauriOptions = allowInsecure
       ? {
           ...fetchOptions,
+          ...redirectOptions,
           danger: { acceptInvalidCerts: true, acceptInvalidHostnames: true },
         } as any
-      : fetchOptions;
+      : { ...fetchOptions, ...redirectOptions };
     try {
       return await tauriFetch(url, tauriOptions);
     } catch (error: unknown) {

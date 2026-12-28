@@ -160,6 +160,9 @@ const MOBILE_IMPORT_METADATA_MAX_BYTES = 32 * 1024 * 1024;
 async function getMobileFileStat(path: string): Promise<{ size: number; md5?: string }> {
   const LegacyFileSystem = await import("expo-file-system/legacy");
   const info = await LegacyFileSystem.getInfoAsync(path);
+  console.log(
+    `[importBooks] stat path=${path} exists=${info.exists} isDir=${info.isDirectory} size=${info.exists ? (info.size ?? "n/a") : "n/a"}`,
+  );
   return {
     size: info.exists && !info.isDirectory ? (info.size ?? 0) : 0,
     md5: undefined,
@@ -839,10 +842,13 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     set({ isImporting: true });
     const result = createEmptyImportBooksResult();
     const duplicateIndex = createImportDuplicateIndex(get().books);
+    console.log(`[importBooks] start count=${files.length}`);
     try {
       await db.initDatabase();
+      console.log("[importBooks] database initialized");
       for (const fileInfo of files) {
         const filePath = fileInfo.uri;
+        console.log(`[importBooks] input uri=${filePath} rawName=${fileInfo.name}`);
         const originalName = fileInfo.name
           ? decodeURIComponent(fileInfo.name)
           : decodeURIComponent(filePath.split("/").pop() || "book");
@@ -1138,6 +1144,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
             }
           }
 
+          console.log(`[importBooks] copying size=${fileSize} to books/${bookId}.${ext || "epub"}`);
           const { relativePath } = await copyBookToAppData(bookId, ext || "epub", filePath);
           console.log(`[importBooks] File copied. relativePath: ${relativePath}`);
 
@@ -1269,7 +1276,10 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
             );
           }
         } catch (err) {
-          console.error(`Failed to import ${fileInfo.uri}:`, err);
+          console.error(
+            `[importBooks] Failed to import ${fileInfo.uri}:`,
+            err instanceof Error ? `${err.name}: ${err.message}\n${err.stack}` : String(err),
+          );
           result.failures.push({
             name: originalName,
             error: err instanceof Error ? err.message : String(err),

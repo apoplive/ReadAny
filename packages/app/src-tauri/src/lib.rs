@@ -1,3 +1,4 @@
+mod calibre_credentials;
 mod db;
 mod readany_cli;
 mod storage;
@@ -108,6 +109,8 @@ pub fn run() {
             db: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
+            calibre_credentials::load_calibre_credentials,
+            calibre_credentials::set_calibre_credentials,
             sync::commands::sync_vacuum_into,
             transfer::webdav_upload_file,
             transfer::webdav_download_file,

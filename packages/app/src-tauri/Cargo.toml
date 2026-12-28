@@ -44,3 +44,5 @@ tauri-plugin-clipboard-manager = "2"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSString"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "objc2-app-kit", "WKWebView"] }
+security-framework = "3"
+security-framework-sys = "2"

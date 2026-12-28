@@ -394,8 +394,10 @@ export function LibraryScreen() {
     if (localImportInFlightRef.current) return;
     localImportInFlightRef.current = true;
     setIsPickingImport(true);
+    const trail: string[] = ["start"];
 
     try {
+      trail.push("picker:begin");
       const result = await DocumentPicker.getDocumentAsync({
         type: [
           "application/epub+zip",
@@ -410,9 +412,12 @@ export function LibraryScreen() {
         multiple: true,
         copyToCacheDirectory: true,
       });
+      trail.push(`picker:done canceled=${result.canceled}`);
       if (result.canceled || !result.assets || result.assets.length === 0) return;
       const files = result.assets.map((a) => ({ uri: a.uri, name: a.name }));
+      trail.push(`importBooks:begin n=${files.length} uri0=${files[0]?.uri}`);
       const summary = await importBooks(files);
+      trail.push("importBooks:done");
       Alert.alert(
         t("common.success", "成功！"),
         t("library.importResultSummary", {
@@ -425,6 +430,8 @@ export function LibraryScreen() {
       const message = err instanceof Error ? err.message : String(err);
       if (!message.includes("Different document picking in progress")) {
         console.error("Import failed:", err);
+        const stack = err instanceof Error ? (err.stack ?? "").split("\n").slice(0, 6).join("\n") : "";
+        Alert.alert("DEBUG 导入错误", `${message}\n\n${trail.join(" > ")}\n\n${stack}`);
       }
     } finally {
       localImportInFlightRef.current = false;
