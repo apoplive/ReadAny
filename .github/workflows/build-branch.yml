@@ -54,6 +54,17 @@ jobs:
           path: packages/app-expo/android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
 
+      - name: Attach APK to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: calibre-web-build
+          name: ReadAny calibre-web build
+          draft: false
+          prerelease: true
+          files: packages/app-expo/android/app/build/outputs/apk/release/*.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   build-windows:
     runs-on: windows-latest
     steps:
@@ -101,3 +112,16 @@ jobs:
             packages/app/src-tauri/target/release/bundle/nsis/*.exe
             packages/app/src-tauri/target/release/bundle/msi/*.msi
           if-no-files-found: warn
+
+      - name: Attach Windows installers to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: calibre-web-build
+          name: ReadAny calibre-web build
+          draft: false
+          prerelease: true
+          files: |
+            packages/app/src-tauri/target/release/bundle/nsis/*.exe
+            packages/app/src-tauri/target/release/bundle/msi/*.msi
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
