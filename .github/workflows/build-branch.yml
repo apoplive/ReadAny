@@ -98,7 +98,11 @@ jobs:
 
       - name: Build Tauri app
         working-directory: packages/app
-        run: pnpm tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}' 2>&1 | tee /tmp/tauri-build.log
+        # Windows MSI requires a numeric-only version, so strip any pre-release
+        # suffix (tauri-apps/tauri#5286) and skip signed updater artifacts.
+        run: |
+          NUMERIC_VERSION=$(node -p "require('./package.json').version.split('-')[0]")
+          pnpm tauri build --config "{\"version\":\"$NUMERIC_VERSION\",\"bundle\":{\"createUpdaterArtifacts\":false}}" 2>&1 | tee /tmp/tauri-build.log
         shell: bash
 
       - name: Surface build error (on failure)
