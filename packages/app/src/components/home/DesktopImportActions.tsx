@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button";
+import { CalibreImportDialog } from "./CalibreImportDialog";
 import {
   Dialog,
   DialogContent,
@@ -745,6 +746,7 @@ export function DesktopImportActions({ children, align = "end" }: DesktopImportA
   const setShowSettings = useAppStore((state) => state.setShowSettings);
 
   const [temporaryOpen, setTemporaryOpen] = useState(false);
+  const [calibreOpen, setCalibreOpen] = useState(false);
   const [browserSource, setBrowserSource] = useState<WebDavImportSource | null>(null);
 
   useEffect(() => {
@@ -882,8 +884,26 @@ export function DesktopImportActions({ children, align = "end" }: DesktopImportA
             </div>
             <ChevronRight className="size-4 text-muted-foreground" />
           </DropdownMenuItem>
+          <DropdownMenuSeparator className="mx-2" />
+          <DropdownMenuItem
+            className="items-center gap-3 rounded-xl px-3 py-2.5"
+            onSelect={(event) => {
+              event.preventDefault();
+              setCalibreOpen(true);
+            }}
+          >
+            <div className="flex size-7 shrink-0 items-center justify-center text-primary">
+              <Globe className="size-4.5" />
+            </div>
+            <div className="min-w-0 flex-1 whitespace-nowrap text-sm font-medium text-foreground">
+              {t("library.calibre.title", "Import from calibre-web")}
+            </div>
+            <ChevronRight className="size-4 text-muted-foreground" />
+          </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+
+      {calibreOpen && <CalibreImportDialog onClose={() => setCalibreOpen(false)} />}
 
       <DesktopWebDavConnectDialog
         open={temporaryOpen}
