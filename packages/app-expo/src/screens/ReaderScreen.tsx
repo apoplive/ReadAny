@@ -764,15 +764,17 @@ export function ReaderScreen({ route, navigation }: Props) {
     },
     onSelection: (detail: SelectionEvent) => {
       setSelection(detail);
-      // Sync selection for AI tools
-      if (detail.cfi) {
-        readingContextService.updateSelection({
-          text: detail.text,
-          cfi: detail.cfi,
-          chapterIndex: 0,
-          chapterTitle: "",
-        });
-      }
+      // Sync selection for AI tools. The CFI is optional metadata — the reader
+      // emits an empty CFI when it cannot map the range to a location (e.g. the
+      // selected section is not in the currently loaded contents), and gating on
+      // it here made the AI tools report "No text selected" even though the text
+      // was visibly selected in the reader.
+      readingContextService.updateSelection({
+        text: detail.text,
+        cfi: detail.cfi || "",
+        chapterIndex: 0,
+        chapterTitle: "",
+      });
     },
     onSelectionCleared: () => {
       setSelection(null);
