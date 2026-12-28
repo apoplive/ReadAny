@@ -46,3 +46,10 @@ readese/*
 # Local WebDAV test server
 webdav-server/
 theme-studio/.claude/settings.local.json
+
+# local CI build scratch
+.apkbuild/
+.gradle-cache/
+.gradle-home/
+.build_apk.sh
+.b.sh
