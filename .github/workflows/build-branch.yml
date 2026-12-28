@@ -8,6 +8,9 @@ on:
     branches:
       - feat/calibre-web-import
 
+permissions:
+  contents: write
+
 env:
   ONNXRUNTIME_NODE_INSTALL_CUDA: skip
 
@@ -55,6 +58,7 @@ jobs:
           if-no-files-found: error
 
       - name: Attach APK to release
+        continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
           tag_name: calibre-web-build
@@ -114,6 +118,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Attach Windows installers to release
+        continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
           tag_name: calibre-web-build
