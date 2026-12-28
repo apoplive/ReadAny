@@ -157,7 +157,11 @@ export default function FontSettingsScreen() {
       setImporting(false);
     } catch (err) {
       console.error("[FontSettings] Pick error:", err);
-      Alert.alert(t("fonts.error", "错误"), t("fonts.pickError", "选择字体文件失败"));
+      const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      Alert.alert(
+        t("fonts.error", "错误"),
+        `${t("fonts.pickError", "选择字体文件失败")}\n\n${detail}`,
+      );
       setImporting(false);
     }
   }, [t]);
