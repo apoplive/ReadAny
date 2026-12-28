@@ -116,12 +116,30 @@ class ReadingContextService {
       };
     }
 
+    if (this.pendingSelection !== undefined) {
+      this.context = {
+        ...this.context,
+        selection: this.pendingSelection,
+        operationType: this.pendingSelection ? "selecting" : "reading",
+      };
+      this.pendingSelection = undefined;
+    }
+
     this.debouncedNotify();
     this.scheduleSnapshotWrite();
   }
 
+  private pendingSelection: ReadingContext["selection"] | undefined = undefined;
+
   updateSelection(selection: ReadingContext["selection"]): void {
-    if (!this.context) return;
+    // A selection can arrive before updateContext finishes its async setup
+    // (getHighlights). Dropping it left the AI tools reporting
+    // "No text selected" despite a visible selection, so stash it and apply
+    // once the context exists.
+    if (!this.context) {
+      this.pendingSelection = selection;
+      return;
+    }
 
     this.context = {
       ...this.context,
@@ -135,6 +153,7 @@ class ReadingContextService {
   }
 
   clearSelection(): void {
+    this.pendingSelection = undefined;
     if (!this.context) return;
 
     this.context = {
@@ -195,6 +214,7 @@ class ReadingContextService {
 
   clearContext(): void {
     this.context = null;
+    this.pendingSelection = undefined;
     this.notify();
     this.scheduleSnapshotWrite();
   }
