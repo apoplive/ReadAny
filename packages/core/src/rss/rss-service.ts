@@ -110,11 +110,17 @@ async function buildChapter(item: ParsedFeedItem, feed: RssFeed): Promise<EpubCh
 
 async function writeBookFile(bookId: string, bytes: Uint8Array): Promise<string> {
   const platform = getPlatformService();
-  const dataDir = await platform.getDataDir();
+  // Match the app's own book-write path: resolve against the app data dir and
+  // create the "books" directory (nested) before writing. On Android a fresh
+  // install has no books/ dir yet, and File.write() throws if the parent is
+  // missing — which is why every article used to fail.
+  const appData = await platform.getAppDataDir();
   const relative = canonicalBookFilePath(bookId, undefined, "epub");
-  const absolute = await platform.joinPath(dataDir, relative);
+  const absolute = await platform.joinPath(appData, relative);
   const dir = absolute.slice(0, absolute.lastIndexOf("/"));
-  if (dir) await platform.mkdir(dir).catch(() => undefined);
+  if (dir) {
+    await platform.mkdir(dir);
+  }
   await platform.writeFile(absolute, bytes);
   return relative;
 }

@@ -547,6 +547,14 @@ export default function RssFeedsScreen() {
                         {article.url ? ` · ${t("library.rss.openSource")}` : ""}
                       </Text>
                     </View>
+                    {article.status === "failed" && article.error ? (
+                      <Text
+                        style={[styles.articleMeta, { color: colors.destructive }]}
+                        numberOfLines={4}
+                      >
+                        {article.error}
+                      </Text>
+                    ) : null}
                   </View>
                 </TouchableOpacity>
               ))

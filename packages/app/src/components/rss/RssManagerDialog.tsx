@@ -441,26 +441,33 @@ function FeedRow({
           ) : (
             <ul className="space-y-1.5">
               {articles.map((article) => (
-                <li key={article.id} className="flex items-center gap-2 text-xs">
-                  <Badge variant={statusVariant(article.status)} className="shrink-0">
-                    {article.status}
-                  </Badge>
-                  <span className="min-w-0 flex-1 truncate text-foreground">{article.title}</span>
+                <li key={article.id} className="flex flex-col gap-0.5 text-xs">
+                  <div className="flex items-center gap-2">
+                    <Badge variant={statusVariant(article.status)} className="shrink-0">
+                      {article.status}
+                    </Badge>
+                    <span className="min-w-0 flex-1 truncate text-foreground">
+                      {article.title}
+                    </span>
                   {article.publishedAt && (
                     <span className="shrink-0 text-muted-foreground">
                       {formatTime(article.publishedAt)}
                     </span>
                   )}
-                  {article.url && (
-                    <a
-                      href={article.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="shrink-0 text-muted-foreground transition-colors hover:text-primary"
-                      aria-label={t("library.rss.openSource")}
-                    >
-                      <ExternalLink className="size-3.5" />
-                    </a>
+                    {article.url && (
+                      <a
+                        href={article.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="shrink-0 text-muted-foreground transition-colors hover:text-primary"
+                        aria-label={t("library.rss.openSource")}
+                      >
+                        <ExternalLink className="size-3.5" />
+                      </a>
+                    )}
+                  </div>
+                  {article.status === "failed" && article.error && (
+                    <p className="pl-1 text-destructive/80 break-all">{article.error}</p>
                   )}
                 </li>
               ))}
