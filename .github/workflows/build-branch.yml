@@ -1,0 +1,140 @@
+name: Build APK and Windows (branch)
+
+# Builds the two artifacts we care about (Android APK + Windows installers) from
+# this fork, so a pushed branch/main produces downloadable builds without
+# touching the upstream tag-only release flow.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - "feat/**"
+      - "integration/**"
+      - "rss-opds-build"
+
+permissions:
+  contents: write
+
+env:
+  ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: pnpm/action-setup@v3
+        with:
+          version: 9
+
+      - name: Install dependencies
+        run: pnpm install
+
+      - name: Build reader assets
+        run: pnpm --filter @readany/app-expo run build:reader
+
+      - name: Prebuild Android
+        working-directory: packages/app-expo
+        env:
+          APP_VARIANT: production
+          EXPO_NO_METRO_WORKSPACE_ROOT: "1"
+        run: npx expo prebuild --platform android --no-install
+
+      - name: Build release APK
+        working-directory: packages/app-expo/android
+        run: ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ReadAny-android-apk
+          path: packages/app-expo/android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Attach APK to release
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: calibre-web-build
+          name: ReadAny RSS + OPDS build
+          draft: false
+          prerelease: true
+          files: packages/app-expo/android/app/build/outputs/apk/release/*.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - uses: pnpm/action-setup@v3
+        with:
+          version: 9
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./packages/app/src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: pnpm install
+
+      - name: Verify version consistency
+        run: node scripts/bump-version.js --check
+
+      - name: Build Tauri app
+        working-directory: packages/app
+        # Windows MSI requires a numeric-only version, so strip any pre-release
+        # suffix (tauri-apps/tauri#5286) and skip signed updater artifacts.
+        run: |
+          NUMERIC_VERSION=$(node -p "require('./package.json').version.split('-')[0]")
+          pnpm tauri build --config "{\"version\":\"$NUMERIC_VERSION\",\"bundle\":{\"createUpdaterArtifacts\":false}}" 2>&1 | tee /tmp/tauri-build.log
+        shell: bash
+
+      - name: Surface build error (on failure)
+        if: failure()
+        shell: bash
+        run: |
+          echo "===== tauri build log (last 150 lines) ====="
+          tail -150 /tmp/tauri-build.log
+
+      - name: Upload Windows installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: ReadAny-windows
+          path: |
+            packages/app/src-tauri/target/release/bundle/nsis/*.exe
+            packages/app/src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: warn
+
+      - name: Attach Windows installers to release
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: calibre-web-build
+          name: ReadAny RSS + OPDS build
+          draft: false
+          prerelease: true
+          files: |
+            packages/app/src-tauri/target/release/bundle/nsis/*.exe
+            packages/app/src-tauri/target/release/bundle/msi/*.msi
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
