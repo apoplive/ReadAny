@@ -5,7 +5,17 @@
  * real EPUB means the existing reader, vectorization and file sync all work
  * with no special-casing.
  */
-import { Uint8ArrayReader, Uint8ArrayWriter, TextReader, ZipWriter } from "@zip.js/zip.js";
+import {
+  Uint8ArrayReader,
+  Uint8ArrayWriter,
+  TextReader,
+  ZipWriter,
+  configure,
+} from "@zip.js/zip.js";
+
+// React Native has no Web Worker: without this, ZipWriter tries to spawn one
+// and fails with "undefined is not a function". Mirrors epub/zip.ts.
+configure({ useWebWorkers: false });
 
 export interface EpubChapterInput {
   title: string;

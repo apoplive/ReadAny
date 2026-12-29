@@ -284,8 +284,16 @@ export async function fetchFeed(feed: RssFeed): Promise<FetchFeedResult> {
       }
     }
 
-    await trimFeed(feed);
-    await rebuildFeedBook(feed);
+    try {
+      await trimFeed(feed);
+    } catch (err) {
+      throw new Error(`修剪旧文章失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    try {
+      await rebuildFeedBook(feed);
+    } catch (err) {
+      throw new Error(`生成电子书失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
     await updateFeed(feed.id, { lastFetchedAt: Date.now(), lastError: undefined });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
