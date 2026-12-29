@@ -18,6 +18,7 @@ import {
   updateArticle,
   updateFeed,
 } from "../db/rss-queries";
+import { getDB } from "../db/database";
 import { deleteBook, insertBook, updateBook } from "../db/book-queries";
 import { ensureRssGroup } from "../db/group-queries";
 import { canonicalBookFilePath } from "../sync/local-book-paths";
@@ -283,6 +284,32 @@ export async function fetchFeed(feed: RssFeed): Promise<FetchFeedResult> {
   return result;
 }
 
+/**
+ * Remove RSS-group books that no longer belong to any feed. Cleans up the
+ * per-article books created by earlier versions (before the rolling-book model).
+ */
+export async function cleanupOrphanRssBooks(): Promise<number> {
+  const feeds = await getFeeds();
+  const expected = new Set(feeds.map((f) => feedBookId(f)));
+  const db = await getDB();
+  const rows = await db.select<{ id: string }>(
+    "SELECT id FROM books WHERE group_id = ? AND deleted_at IS NULL",
+    [RSS_GROUP_ID],
+  );
+  const platform = getPlatformService();
+  const appData = await platform.getAppDataDir();
+  let removed = 0;
+  for (const row of rows) {
+    if (expected.has(row.id)) continue;
+    const rel = canonicalBookFilePath(row.id, undefined, "epub");
+    const abs = await platform.joinPath(appData, rel);
+    await platform.deleteFile(abs).catch(() => undefined);
+    await deleteBook(row.id).catch(() => undefined);
+    removed++;
+  }
+  return removed;
+}
+
 /** Fetch every subscribed feed (sequentially — gentle on the network/host). */
 export async function fetchAllFeeds(): Promise<FetchFeedResult[]> {
   const feeds = await getFeeds();
@@ -290,6 +317,8 @@ export async function fetchAllFeeds(): Promise<FetchFeedResult[]> {
   for (const feed of feeds) {
     results.push(await fetchFeed(feed));
   }
+  // Sweep away any per-article books left by the pre-rolling-book model.
+  await cleanupOrphanRssBooks().catch(() => undefined);
   return results;
 }
 
