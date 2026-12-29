@@ -5,6 +5,7 @@ import { BookChatScreen } from "@/screens/BookChatScreen";
 import { BookDetailsScreen } from "@/screens/BookDetailsScreen";
 import { FullScreenNotesScreen } from "@/screens/FullScreenNotesScreen";
 import { ReaderScreen } from "@/screens/ReaderScreen";
+import RssFeedsScreen from "@/screens/RssFeedsScreen";
 import SkillsScreen from "@/screens/SkillsScreen";
 import StatsScreen from "@/screens/StatsScreen";
 import { WebDavImportBrowserScreen } from "@/screens/library/WebDavImportBrowserScreen";
@@ -46,6 +47,7 @@ export type RootStackParamList = {
   FeedbackDetail: { issueNumber: number; title: string };
   FullScreenNotes: { bookId: string };
   FontSettings: undefined;
+  RssFeeds: undefined;
   WebDavImportBrowser: { source: WebDavImportSource };
 };
 
@@ -116,6 +118,11 @@ export function RootNavigator() {
             <Stack.Screen
               name="FontSettings"
               component={FontSettingsScreen}
+              options={{ animation: "slide_from_right" }}
+            />
+            <Stack.Screen
+              name="RssFeeds"
+              component={RssFeedsScreen}
               options={{ animation: "slide_from_right" }}
             />
             <Stack.Screen

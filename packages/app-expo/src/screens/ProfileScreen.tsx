@@ -13,6 +13,7 @@ import {
   MessageSquareIcon,
   PaletteIcon,
   PuzzleIcon,
+  ScrollTextIcon,
   Trash2Icon,
   TypeIcon,
   Volume2Icon,
@@ -80,6 +81,7 @@ type ProfileMenuRoute = Extract<
   | "TranslationSettings"
   | "Skills"
   | "VectorModelSettings"
+  | "RssFeeds"
   | "Feedback"
   | "About"
 >;
@@ -469,6 +471,11 @@ export function ProfileScreen() {
             icon: CpuIcon,
             label: t("settings.vm_title", "向量模型"),
             route: "VectorModelSettings" as const,
+          },
+          {
+            icon: ScrollTextIcon,
+            label: t("library.rss.title", "RSS 订阅"),
+            route: "RssFeeds" as const,
           },
         ],
       },
