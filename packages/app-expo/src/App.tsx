@@ -61,6 +61,7 @@ import { RootNavigator } from "@/navigation/RootNavigator";
 import { useLibraryStore } from "@/stores/library-store";
 import { ThemeProvider, useTheme } from "@/styles/ThemeContext";
 import { useAutoSync } from "@readany/core/hooks/use-auto-sync";
+import { useAutoRssFetch } from "@readany/core/hooks/use-auto-rss-fetch";
 
 installFeedbackLogCapture();
 
@@ -267,6 +268,7 @@ function AppInner() {
   const loadBooks = useLibraryStore((s) => s.loadBooks);
   useUpdateChecker();
   useAutoSync(loadBooks);
+  useAutoRssFetch();
 
   const navTheme = useMemo(
     () => ({

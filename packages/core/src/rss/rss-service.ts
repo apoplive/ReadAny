@@ -233,7 +233,18 @@ export async function fetchFeed(feed: RssFeed): Promise<FetchFeedResult> {
       feed = { ...feed, title: parsed.title, siteUrl: parsed.siteUrl };
     }
 
-    const items = parsed.items.slice().sort((a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0));
+    const sortedItems = parsed.items
+      .slice()
+      .sort((a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0));
+    // Feeds occasionally repeat a guid; keep only the first occurrence so we
+    // never try to insert the same article id twice in one pass.
+    const seenGuids = new Set<string>();
+    const items = sortedItems.filter((item) => {
+      const guid = item.guid?.trim();
+      if (!guid || seenGuids.has(guid)) return false;
+      seenGuids.add(guid);
+      return true;
+    });
 
     for (const item of items) {
       const guid = item.guid?.trim();

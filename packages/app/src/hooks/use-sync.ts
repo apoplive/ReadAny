@@ -4,6 +4,7 @@
  */
 import { useLibraryStore, repairMissingCovers } from "@/stores/library-store";
 import { useAutoSync as useAutoSyncCore } from "@readany/core/hooks/use-auto-sync";
+import { useAutoRssFetch } from "@readany/core/hooks/use-auto-rss-fetch";
 import { useCallback } from "react";
 
 export function useAutoSync() {
@@ -17,4 +18,5 @@ export function useAutoSync() {
   }, [loadBooks]);
 
   useAutoSyncCore(onSyncComplete);
+  useAutoRssFetch();
 }

@@ -112,7 +112,7 @@ export async function insertFeed(feed: RssFeed): Promise<void> {
   const syncVersion = await nextSyncVersion(db, "rss_feeds");
   const now = Date.now();
   await db.execute(
-    `INSERT INTO rss_feeds (id, title, url, site_url, folder, group_id, article_limit, fetch_full_text, last_fetched_at, last_error, added_at, updated_at, deleted_at, sync_version, last_modified_by)
+    `INSERT OR REPLACE INTO rss_feeds (id, title, url, site_url, folder, group_id, article_limit, fetch_full_text, last_fetched_at, last_error, added_at, updated_at, deleted_at, sync_version, last_modified_by)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       feed.id,
@@ -211,7 +211,7 @@ export async function insertArticle(article: RssArticle): Promise<void> {
   const syncVersion = await nextSyncVersion(db, "rss_articles");
   const now = Date.now();
   await db.execute(
-    `INSERT INTO rss_articles (id, feed_id, guid, title, url, author, published_at, book_id, status, error, content, added_at, updated_at, deleted_at, sync_version, last_modified_by)
+    `INSERT OR REPLACE INTO rss_articles (id, feed_id, guid, title, url, author, published_at, book_id, status, error, content, added_at, updated_at, deleted_at, sync_version, last_modified_by)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       article.id,
