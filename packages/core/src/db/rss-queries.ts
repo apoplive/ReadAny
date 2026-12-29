@@ -48,7 +48,7 @@ function rowToFeed(row: RssFeedRow): RssFeed {
     siteUrl: row.site_url || undefined,
     folder: row.folder || undefined,
     groupId: row.group_id || undefined,
-    articleLimit: row.article_limit ?? 100,
+    articleLimit: row.article_limit ?? 50,
     fetchFullText: (row.fetch_full_text ?? 1) === 1,
     lastFetchedAt: row.last_fetched_at || undefined,
     lastError: row.last_error || undefined,
@@ -119,7 +119,7 @@ export async function insertFeed(feed: RssFeed): Promise<void> {
       feed.siteUrl || null,
       feed.folder || null,
       feed.groupId || null,
-      feed.articleLimit ?? 100,
+      feed.articleLimit ?? 50,
       feed.fetchFullText ? 1 : 0,
       feed.lastFetchedAt || null,
       feed.lastError || null,
@@ -262,8 +262,15 @@ export async function deleteArticle(id: string): Promise<void> {
   await db.execute("DELETE FROM rss_articles WHERE id = ?", [id]);
 }
 
-/** Trim a feed to its article_limit, deleting the oldest overflow (with tombstones). */
-export async function trimFeedArticles(feedId: string, limit: number): Promise<number> {
+/**
+ * List a feed's articles beyond its retention limit (oldest first). The caller
+ * is responsible for removing them (and the generated EPUB + book row) so the
+ * on-disk and snapshot footprint stays bounded.
+ */
+export async function getOverflowArticles(
+  feedId: string,
+  limit: number,
+): Promise<Array<{ id: string; bookId: string | null }>> {
   const db = await getDB();
   const rows = await db.select<{ id: string; book_id: string | null }>(
     `SELECT id, book_id FROM rss_articles
@@ -272,9 +279,5 @@ export async function trimFeedArticles(feedId: string, limit: number): Promise<n
      LIMIT -1 OFFSET ?`,
     [feedId, Math.max(0, limit)],
   );
-  for (const row of rows) {
-    await insertTombstone(db, row.id, "rss_articles", row.book_id ?? undefined);
-    await db.execute("DELETE FROM rss_articles WHERE id = ?", [row.id]);
-  }
-  return rows.length;
+  return rows.map((row) => ({ id: row.id, bookId: row.book_id }));
 }

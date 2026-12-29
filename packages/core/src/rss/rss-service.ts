@@ -3,7 +3,6 @@
  * library insertion. Article bodies become real EPUB books filed under the
  * reserved RSS group, so the existing reader/sync/vectorization pipelines apply.
  */
-import { getDB } from "../db/database";
 import {
   deleteArticle,
   getArticlesByFeed,
@@ -12,11 +11,11 @@ import {
   insertFeed,
   findArticleByGuid,
   findFeedByUrl,
-  trimFeedArticles,
+  getOverflowArticles,
   updateArticle,
   updateFeed,
 } from "../db/rss-queries";
-import { insertBook } from "../db/book-queries";
+import { deleteBook, insertBook } from "../db/book-queries";
 import { ensureRssGroup } from "../db/group-queries";
 import { canonicalBookFilePath } from "../sync/local-book-paths";
 import { getPlatformService } from "../services/platform";
@@ -210,7 +209,7 @@ export async function fetchFeed(feed: RssFeed): Promise<FetchFeedResult> {
       }
     }
 
-    await trimFeedArticles(feed.id, feed.articleLimit);
+    await trimFeed(feed);
     await updateFeed(feed.id, { lastFetchedAt: Date.now(), lastError: undefined });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -256,7 +255,7 @@ export async function addFeed(input: {
     url,
     folder: input.folder,
     groupId: RSS_GROUP_ID,
-    articleLimit: input.articleLimit ?? 100,
+    articleLimit: input.articleLimit ?? 50,
     fetchFullText: input.fetchFullText ?? true,
     addedAt: now,
     updatedAt: now,
@@ -304,20 +303,41 @@ export async function exportOpml(): Promise<string> {
   );
 }
 
-/** Remove a feed and its articles + generated books' DB rows. */
+/**
+ * Delete one article's generated EPUB (on disk) and its book row, then the
+ * article index row. Book deletion goes through deleteBook so the removal is
+ * tombstoned and propagates to other devices.
+ */
+async function deleteArticleWithFiles(article: { id: string; bookId?: string | null }): Promise<void> {
+  if (article.bookId) {
+    const platform = getPlatformService();
+    const dataDir = await platform.getDataDir();
+    const rel = canonicalBookFilePath(article.bookId, undefined, "epub");
+    const abs = await platform.joinPath(dataDir, rel);
+    await platform.deleteFile(abs).catch(() => undefined);
+    await deleteBook(article.bookId).catch(() => undefined);
+  }
+  await deleteArticle(article.id);
+}
+
+/**
+ * Enforce a feed's retention limit: remove the oldest articles (with their EPUB
+ * files and book rows) so neither local disk nor the synced snapshot grows
+ * without bound as a subscription accumulates history.
+ */
+export async function trimFeed(feed: RssFeed): Promise<number> {
+  const overflow = await getOverflowArticles(feed.id, feed.articleLimit);
+  for (const article of overflow) {
+    await deleteArticleWithFiles(article);
+  }
+  return overflow.length;
+}
+
+/** Remove a feed and its articles + generated EPUB files. */
 export async function removeFeed(feedId: string): Promise<void> {
-  const db = await getDB();
   const articles = await getArticlesByFeed(feedId, { includeDeleted: true });
-  const platform = getPlatformService();
-  const dataDir = await platform.getDataDir();
   for (const article of articles) {
-    if (article.bookId) {
-      const rel = canonicalBookFilePath(article.bookId, undefined, "epub");
-      const abs = await platform.joinPath(dataDir, rel);
-      await platform.deleteFile(abs).catch(() => undefined);
-      await db.execute("DELETE FROM books WHERE id = ?", [article.bookId]);
-    }
-    await deleteArticle(article.id);
+    await deleteArticleWithFiles(article);
   }
   const { deleteFeed } = await import("../db/rss-queries");
   await deleteFeed(feedId);
