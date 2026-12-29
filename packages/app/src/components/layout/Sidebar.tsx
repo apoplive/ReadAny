@@ -21,6 +21,7 @@ import {
   Pencil,
   Plus,
   Puzzle,
+  Rss,
   Search,
   Settings,
   Trash2,
@@ -28,6 +29,8 @@ import {
 } from "lucide-react";
 import { useRef, useState, useEffect } from "react";
 import { useTranslation } from "react-i18next";
+import { RSS_GROUP_ID } from "@readany/core";
+import { RssManagerDialog } from "@/components/rss/RssManagerDialog";
 
 interface NavItem {
   tabType: "home" | "chat" | "notes" | "skills";
@@ -71,6 +74,7 @@ export function HomeSidebar() {
   const [editingTag, setEditingTag] = useState<string | null>(null);
   const [editingName, setEditingName] = useState("");
   const [isTagsExpanded, setIsTagsExpanded] = useState(false);
+  const [showRssManager, setShowRssManager] = useState(false);
   const newTagInputRef = useRef<HTMLInputElement>(null);
 
   // Refresh unread feedback count on mount and whenever the settings dialog
@@ -213,6 +217,36 @@ export function HomeSidebar() {
                   >
                     <span>{t("sidebar.allBooks")}</span>
                   </button>
+
+                  {/* RSS subscriptions */}
+                  <div className="group/rss relative flex items-center">
+                    <button
+                      type="button"
+                      className={`flex flex-1 items-center gap-1.5 rounded-md px-2 py-1 text-xs transition-colors hover:bg-muted ${
+                        activeGroupId === RSS_GROUP_ID
+                          ? "bg-muted text-foreground font-medium"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                      onClick={() => {
+                        setActiveGroupId(RSS_GROUP_ID);
+                        handleNavClick("home");
+                      }}
+                    >
+                      <Rss size={11} className="shrink-0 opacity-60" />
+                      <span className="truncate">{t("library.rss.title")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="absolute right-0 rounded p-0.5 text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground group-hover/rss:opacity-100"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowRssManager(true);
+                      }}
+                      aria-label={t("library.rss.manageFeeds")}
+                    >
+                      <Settings size={11} />
+                    </button>
+                  </div>
 
                   {/* Group chips — horizontal, like mobile */}
                   {groups.length > 0 && (
@@ -471,6 +505,8 @@ export function HomeSidebar() {
           <span className="text-sm">{t("common.settings")}</span>
         </button>
       </div>
+
+      <RssManagerDialog open={showRssManager} onClose={() => setShowRssManager(false)} />
     </aside>
   );
 }

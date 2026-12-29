@@ -20,7 +20,10 @@ async function extractEpubOpfMetadata(bytes: Uint8Array): Promise<ExtractedBookM
   const { configure, ZipReader, BlobReader, TextWriter } = await import("@zip.js/zip.js");
   configure({ useWebWorkers: false });
 
-  const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  // Copy into a fresh Uint8Array so the backing store is a plain ArrayBuffer
+  // (never SharedArrayBuffer), which Blob/BlobPart requires under strict typings.
+  const buffer = new Uint8Array(bytes.byteLength);
+  buffer.set(bytes);
   const reader = new ZipReader(new BlobReader(new Blob([buffer])));
 
   try {
