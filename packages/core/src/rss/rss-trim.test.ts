@@ -1,14 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 
-// trimFeed/deleteArticleWithFiles touch the platform + DB; stub them so we can
-// assert the retention logic in isolation.
+// trimFeed now only removes overflow article rows (content lives inside the
+// shared feed EPUB, rebuilt afterwards).
 const deleted: string[] = [];
 vi.mock("../db/rss-queries", () => ({
   getOverflowArticles: vi.fn(async (_feedId: string, limit: number) => {
-    // Simulate 5 articles retained limit = N -> overflow = the rest (oldest).
     const total = 6;
     const overflow = [];
-    for (let i = limit; i < total; i++) overflow.push({ id: `art-${i}`, bookId: `book-${i}` });
+    for (let i = limit; i < total; i++) overflow.push({ id: `art-${i}`, bookId: "shared" });
     return overflow;
   }),
   deleteArticle: vi.fn(async (id: string) => {
@@ -25,14 +24,18 @@ vi.mock("../db/rss-queries", () => ({
 }));
 vi.mock("../db/book-queries", () => ({
   insertBook: vi.fn(),
+  updateBook: vi.fn(),
   deleteBook: vi.fn(async () => undefined),
 }));
 vi.mock("../db/group-queries", () => ({ ensureRssGroup: vi.fn(async () => "rss") }));
 vi.mock("../services/platform", () => ({
   getPlatformService: () => ({
-    getDataDir: async () => "/data",
+    getAppDataDir: async () => "file:///data/Documents/",
+    getDataDir: async () => "file:///data/Documents/",
     joinPath: async (...p: string[]) => p.join("/"),
     deleteFile: async () => undefined,
+    mkdir: async () => undefined,
+    writeFile: async () => undefined,
   }),
 }));
 

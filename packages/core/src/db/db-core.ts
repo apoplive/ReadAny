@@ -531,6 +531,7 @@ export async function initDatabase(): Promise<void> {
       book_id TEXT,
       status TEXT NOT NULL DEFAULT 'pending',
       error TEXT,
+      content TEXT,
       added_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL DEFAULT 0,
       deleted_at INTEGER,
@@ -538,6 +539,13 @@ export async function initDatabase(): Promise<void> {
       last_modified_by TEXT
     )
   `);
+
+      // Migration: add content column to existing rss_articles tables.
+      try {
+        await database.execute("ALTER TABLE rss_articles ADD COLUMN content TEXT");
+      } catch {
+        // Column already exists
+      }
 
       // Create indexes
       await database.execute(

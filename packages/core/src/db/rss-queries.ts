@@ -35,6 +35,7 @@ interface RssArticleRow {
   book_id: string | null;
   status: string;
   error: string | null;
+  content: string | null;
   added_at: number;
   updated_at: number;
   deleted_at: number | null;
@@ -70,6 +71,7 @@ function rowToArticle(row: RssArticleRow): RssArticle {
     bookId: row.book_id || undefined,
     status: (row.status as RssArticle["status"]) || "pending",
     error: row.error || undefined,
+    content: row.content || undefined,
     addedAt: row.added_at,
     updatedAt: row.updated_at || row.added_at,
     deletedAt: row.deleted_at || undefined,
@@ -209,8 +211,8 @@ export async function insertArticle(article: RssArticle): Promise<void> {
   const syncVersion = await nextSyncVersion(db, "rss_articles");
   const now = Date.now();
   await db.execute(
-    `INSERT INTO rss_articles (id, feed_id, guid, title, url, author, published_at, book_id, status, error, added_at, updated_at, deleted_at, sync_version, last_modified_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO rss_articles (id, feed_id, guid, title, url, author, published_at, book_id, status, error, content, added_at, updated_at, deleted_at, sync_version, last_modified_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       article.id,
       article.feedId,
@@ -222,6 +224,7 @@ export async function insertArticle(article: RssArticle): Promise<void> {
       article.bookId || null,
       article.status || "pending",
       article.error || null,
+      article.content ?? null,
       article.addedAt || now,
       now,
       article.deletedAt || null,
@@ -246,6 +249,7 @@ export async function updateArticle(id: string, updates: Partial<RssArticle>): P
   if (updates.bookId !== undefined) push("book_id", updates.bookId || null);
   if (updates.status !== undefined) push("status", updates.status);
   if (updates.error !== undefined) push("error", updates.error || null);
+  if (updates.content !== undefined) push("content", updates.content ?? null);
   if (sets.length === 0) return;
 
   const updatedAt = await nextUpdatedAt(db, "rss_articles", id);

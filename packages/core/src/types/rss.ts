@@ -35,10 +35,12 @@ export interface RssArticle {
   url?: string;
   author?: string;
   publishedAt?: number;
-  /** books.id of the generated EPUB, once produced. */
+  /** books.id of the feed's rolling EPUB (shared by all its articles). */
   bookId?: string;
   status: RssArticleStatus;
   error?: string;
+  /** Chapter body (XHTML fragment) used to rebuild the feed's EPUB. */
+  content?: string;
   addedAt: number;
   updatedAt: number;
   deletedAt?: number;

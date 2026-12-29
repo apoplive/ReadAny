@@ -163,6 +163,11 @@ const migrations: Migration[] = [
       "CREATE INDEX IF NOT EXISTS idx_rss_feeds_group ON rss_feeds(group_id)",
     ],
   },
+  {
+    version: 15,
+    description: "Add content column to rss_articles (chapter body for rolling feed book)",
+    up: ["ALTER TABLE rss_articles ADD COLUMN content TEXT"],
+  },
 ];
 
 /** Run pending migrations */

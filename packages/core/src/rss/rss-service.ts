@@ -1,7 +1,10 @@
 /**
- * RSS subscription service — orchestrates fetching, EPUB generation and
- * library insertion. Article bodies become real EPUB books filed under the
- * reserved RSS group, so the existing reader/sync/vectorization pipelines apply.
+ * RSS subscription service — orchestrates fetching and EPUB generation.
+ *
+ * One subscription = ONE EPUB book (rolling): every article is a chapter and
+ * the book is rebuilt when its article set changes. This keeps the file count,
+ * book-row count and synced snapshot bounded by the number of feeds instead of
+ * by the number of articles.
  */
 import {
   deleteArticle,
@@ -15,7 +18,7 @@ import {
   updateArticle,
   updateFeed,
 } from "../db/rss-queries";
-import { deleteBook, insertBook } from "../db/book-queries";
+import { deleteBook, insertBook, updateBook } from "../db/book-queries";
 import { ensureRssGroup } from "../db/group-queries";
 import { canonicalBookFilePath } from "../sync/local-book-paths";
 import { getPlatformService } from "../services/platform";
@@ -52,6 +55,11 @@ function makeId(prefix: string, seed: string): string {
   return `${prefix}_${stableId(seed)}_${seed.length.toString(16)}`;
 }
 
+/** The single book that holds every article of a feed. */
+function feedBookId(feed: RssFeed): string {
+  return makeId("rssbook", feed.url);
+}
+
 async function httpGetText(url: string): Promise<string> {
   const platform = getPlatformService();
   const res = await platform.fetch(url, {
@@ -74,18 +82,39 @@ function resolveUrl(url: string | undefined, base: string | undefined): string |
   }
 }
 
-/** Turn a parsed item into chapter XHTML (full text when enabled, else summary). */
-async function buildChapter(item: ParsedFeedItem, feed: RssFeed): Promise<EpubChapterInput> {
+async function writeBookFile(bookId: string, bytes: Uint8Array): Promise<string> {
+  const platform = getPlatformService();
+  // Match the app's own book-write path: resolve against the app data dir and
+  // create the "books" directory before writing (Android File.write throws when
+  // the parent dir is missing on a fresh install).
+  const appData = await platform.getAppDataDir();
+  const relative = canonicalBookFilePath(bookId, undefined, "epub");
+  const absolute = await platform.joinPath(appData, relative);
+  const dir = absolute.slice(0, absolute.lastIndexOf("/"));
+  if (dir) {
+    await platform.mkdir(dir);
+  }
+  await platform.writeFile(absolute, bytes);
+  return relative;
+}
+
+/**
+ * Turn a parsed item into a chapter, returning the chapter XHTML (full text
+ * when enabled, else the feed summary). The body is stored on the article row
+ * so the book can be rebuilt later without re-fetching every article.
+ */
+async function buildChapterContent(
+  item: ParsedFeedItem,
+  feed: RssFeed,
+): Promise<{ title: string; bodyHtml: string }> {
   let bodyHtml = "";
   let extractedTitle: string | undefined;
-
   const articleUrl = resolveUrl(item.url, feed.siteUrl);
 
   if (feed.fetchFullText && articleUrl) {
     try {
       const page = await httpGetText(articleUrl);
       const extracted = extractReadableHtml(page, item.title);
-      // Require a minimum content length; otherwise fall back to the feed body.
       if (extracted.textLength >= 200) {
         bodyHtml = extracted.html;
         extractedTitle = extracted.title;
@@ -99,35 +128,91 @@ async function buildChapter(item: ParsedFeedItem, feed: RssFeed): Promise<EpubCh
     bodyHtml = item.contentHtml || item.summaryHtml || "<p>（无法获取正文）</p>";
   }
 
-  return {
-    title: extractedTitle || item.title,
-    bodyHtml,
-    publishedAt: item.publishedAt ? new Date(item.publishedAt).toISOString() : undefined,
-    author: item.author,
-    sourceUrl: articleUrl,
-  };
+  return { title: extractedTitle || item.title, bodyHtml };
 }
 
-async function writeBookFile(bookId: string, bytes: Uint8Array): Promise<string> {
-  const platform = getPlatformService();
-  // Match the app's own book-write path: resolve against the app data dir and
-  // create the "books" directory (nested) before writing. On Android a fresh
-  // install has no books/ dir yet, and File.write() throws if the parent is
-  // missing — which is why every article used to fail.
-  const appData = await platform.getAppDataDir();
-  const relative = canonicalBookFilePath(bookId, undefined, "epub");
-  const absolute = await platform.joinPath(appData, relative);
-  const dir = absolute.slice(0, absolute.lastIndexOf("/"));
-  if (dir) {
-    await platform.mkdir(dir);
-  }
-  await platform.writeFile(absolute, bytes);
-  return relative;
+/** Assemble the feed's current articles (newest-first) into book chapters. */
+function articlesToChapters(articles: RssArticle[]): EpubChapterInput[] {
+  return articles
+    .filter((a) => a.content && a.content.trim().length > 0)
+    .map((a) => ({
+      title: a.title,
+      bodyHtml: a.content as string,
+      publishedAt: a.publishedAt ? new Date(a.publishedAt).toISOString() : undefined,
+      author: a.author,
+      sourceUrl: a.url,
+    }));
 }
 
 /**
- * Fetch one feed and materialize new articles as EPUB books.
- * Never throws — errors are recorded on the feed and returned.
+ * Rebuild (or create) the feed's single EPUB from its current articles and
+ * upsert the book row. Returns the number of chapters written.
+ */
+export async function rebuildFeedBook(feed: RssFeed): Promise<number> {
+  const articles = await getArticlesByFeed(feed.id); // newest-first, non-deleted
+  const chapters = articlesToChapters(articles);
+  const bookId = feedBookId(feed);
+  const now = Date.now();
+
+  if (chapters.length === 0) {
+    // Nothing to show yet; drop any stale book.
+    await deleteBook(bookId).catch(() => undefined);
+    return 0;
+  }
+
+  const bytes = await buildEpub(chapters, {
+    title: feed.title || feed.url,
+    author: feed.title,
+    source: feed.siteUrl || feed.url,
+  });
+  const relative = await writeBookFile(bookId, bytes);
+
+  const existing = articles[0]?.bookId;
+  const meta = {
+    title: feed.title || feed.url,
+    author: feed.title || "",
+    language: "zh",
+    description: feed.siteUrl,
+    totalChapters: chapters.length,
+  };
+
+  if (existing === bookId) {
+    await updateBook(bookId, { filePath: relative, meta });
+  } else {
+    const book: Book = {
+      id: bookId,
+      filePath: relative,
+      format: "epub",
+      meta,
+      groupId: RSS_GROUP_ID,
+      addedAt: now,
+      updatedAt: now,
+      progress: 0,
+      isVectorized: false,
+      vectorizeProgress: 0,
+      tags: [],
+      syncStatus: "local",
+    };
+    await insertBook(book).catch(async (err) => {
+      // Already exists (e.g. first rebuild after migration) -> update instead.
+      void err;
+      await updateBook(bookId, { filePath: relative, meta });
+    });
+  }
+
+  // Point every article at the shared book so deletes/cleanup stay consistent.
+  for (const article of articles) {
+    if (article.bookId !== bookId) {
+      await updateArticle(article.id, { bookId });
+    }
+  }
+
+  return chapters.length;
+}
+
+/**
+ * Fetch one feed, store any new articles (with their chapter body), then rebuild
+ * the feed's single EPUB. Never throws — errors are recorded on the feed.
  */
 export async function fetchFeed(feed: RssFeed): Promise<FetchFeedResult> {
   const result: FetchFeedResult = {
@@ -142,69 +227,41 @@ export async function fetchFeed(feed: RssFeed): Promise<FetchFeedResult> {
     const xml = await httpGetText(feed.url);
     const parsed = parseFeedXml(xml, feed.url);
 
-    // Update feed metadata if the title was missing/placeholder.
     if (parsed.title && (!feed.title || feed.title === feed.url)) {
       await updateFeed(feed.id, { title: parsed.title, siteUrl: parsed.siteUrl });
+      feed = { ...feed, title: parsed.title, siteUrl: parsed.siteUrl };
     }
 
-    // Newest-first; cap to the feed's article limit on insertion.
     const items = parsed.items.slice().sort((a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0));
 
     for (const item of items) {
       const guid = item.guid?.trim();
       if (!guid) continue;
       const existing = await findArticleByGuid(feed.id, guid);
-      if (existing) continue;
+      if (existing && existing.status === "fetched" && existing.content) continue;
 
-      const articleId = makeId("rssart", `${feed.id}:${guid}`);
+      const articleId = existing?.id ?? makeId("rssart", `${feed.id}:${guid}`);
       const now = Date.now();
-      const article: RssArticle = {
-        id: articleId,
-        feedId: feed.id,
-        guid,
-        title: item.title,
-        url: resolveUrl(item.url, feed.siteUrl),
-        author: item.author,
-        publishedAt: item.publishedAt,
-        status: "pending",
-        addedAt: now,
-        updatedAt: now,
-      };
-      await insertArticle(article);
-      result.newArticles++;
-
-      try {
-        const chapter = await buildChapter(item, feed);
-        const bookId = makeId("rssbook", `${feed.id}:${guid}`);
-        const bytes = await buildEpub([chapter], {
-          title: feed.title || chapter.title,
-          author: feed.title,
-          source: feed.siteUrl || feed.url,
-          description: parsed.description,
-        });
-        const relative = await writeBookFile(bookId, bytes);
-        const book: Book = {
-          id: bookId,
-          filePath: relative,
-          format: "epub",
-          meta: {
-            title: chapter.title,
-            author: chapter.author || feed.title || "",
-            language: "zh",
-            publishDate: chapter.publishedAt,
-            description: parsed.description,
-          },
-          groupId: RSS_GROUP_ID,
+      if (!existing) {
+        const article: RssArticle = {
+          id: articleId,
+          feedId: feed.id,
+          guid,
+          title: item.title,
+          url: resolveUrl(item.url, feed.siteUrl),
+          author: item.author,
+          publishedAt: item.publishedAt,
+          status: "pending",
           addedAt: now,
           updatedAt: now,
-          progress: 0,
-          isVectorized: false,
-          vectorizeProgress: 0,
-          tags: [],
-          syncStatus: "local",
         };
-        await insertBook(book);
-        await updateArticle(articleId, { status: "fetched", bookId });
+        await insertArticle(article);
+        result.newArticles++;
+      }
+
+      try {
+        const { title, bodyHtml } = await buildChapterContent(item, feed);
+        await updateArticle(articleId, { status: "fetched", content: bodyHtml, title });
         result.generated++;
       } catch (err) {
         result.failed++;
@@ -216,6 +273,7 @@ export async function fetchFeed(feed: RssFeed): Promise<FetchFeedResult> {
     }
 
     await trimFeed(feed);
+    await rebuildFeedBook(feed);
     await updateFeed(feed.id, { lastFetchedAt: Date.now(), lastError: undefined });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -310,40 +368,34 @@ export async function exportOpml(): Promise<string> {
 }
 
 /**
- * Delete one article's generated EPUB (on disk) and its book row, then the
- * article index row. Book deletion goes through deleteBook so the removal is
- * tombstoned and propagates to other devices.
- */
-async function deleteArticleWithFiles(article: { id: string; bookId?: string | null }): Promise<void> {
-  if (article.bookId) {
-    const platform = getPlatformService();
-    const dataDir = await platform.getDataDir();
-    const rel = canonicalBookFilePath(article.bookId, undefined, "epub");
-    const abs = await platform.joinPath(dataDir, rel);
-    await platform.deleteFile(abs).catch(() => undefined);
-    await deleteBook(article.bookId).catch(() => undefined);
-  }
-  await deleteArticle(article.id);
-}
-
-/**
- * Enforce a feed's retention limit: remove the oldest articles (with their EPUB
- * files and book rows) so neither local disk nor the synced snapshot grows
- * without bound as a subscription accumulates history.
+ * Enforce a feed's retention limit: drop the oldest article rows beyond the
+ * limit. Their content lives inside the shared EPUB, which is rebuilt right
+ * after, so removing the rows is enough (no per-article file to delete).
  */
 export async function trimFeed(feed: RssFeed): Promise<number> {
   const overflow = await getOverflowArticles(feed.id, feed.articleLimit);
   for (const article of overflow) {
-    await deleteArticleWithFiles(article);
+    await deleteArticle(article.id);
   }
   return overflow.length;
 }
 
-/** Remove a feed and its articles + generated EPUB files. */
+/** Remove a feed, its single EPUB book and all of its article rows. */
 export async function removeFeed(feedId: string): Promise<void> {
+  const feeds = await getFeeds();
+  const feed = feeds.find((f) => f.id === feedId);
+  if (feed) {
+    const bookId = feedBookId(feed);
+    const platform = getPlatformService();
+    const appData = await platform.getAppDataDir();
+    const rel = canonicalBookFilePath(bookId, undefined, "epub");
+    const abs = await platform.joinPath(appData, rel);
+    await platform.deleteFile(abs).catch(() => undefined);
+    await deleteBook(bookId).catch(() => undefined);
+  }
   const articles = await getArticlesByFeed(feedId, { includeDeleted: true });
   for (const article of articles) {
-    await deleteArticleWithFiles(article);
+    await deleteArticle(article.id);
   }
   const { deleteFeed } = await import("../db/rss-queries");
   await deleteFeed(feedId);
