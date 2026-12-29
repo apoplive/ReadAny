@@ -26,6 +26,7 @@ type EventMap = {
   "vectorize:error": { bookId: string; error: string };
   "tts:jump-to-current": { bookId: string; cfi: string; respond?: () => void };
   "tts:open-lyrics-page": { bookId: string; respond?: () => void };
+  "rss:changed": { kind: "feed" | "articles"; id: string };
 };
 
 type EventCallback<K extends keyof EventMap> = (data: EventMap[K]) => void;

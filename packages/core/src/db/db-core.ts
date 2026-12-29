@@ -497,6 +497,48 @@ export async function initDatabase(): Promise<void> {
     )
   `);
 
+      // RSS subscriptions (synced): feed list + article index. Article bodies
+      // are stored as EPUB book files, so they follow the existing book sync.
+      await database.execute(`
+    CREATE TABLE IF NOT EXISTS rss_feeds (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL DEFAULT '',
+      url TEXT NOT NULL,
+      site_url TEXT,
+      folder TEXT,
+      group_id TEXT,
+      article_limit INTEGER DEFAULT 100,
+      fetch_full_text INTEGER DEFAULT 1,
+      last_fetched_at INTEGER,
+      last_error TEXT,
+      added_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL DEFAULT 0,
+      deleted_at INTEGER,
+      sync_version INTEGER DEFAULT 0,
+      last_modified_by TEXT
+    )
+  `);
+
+      await database.execute(`
+    CREATE TABLE IF NOT EXISTS rss_articles (
+      id TEXT PRIMARY KEY,
+      feed_id TEXT NOT NULL,
+      guid TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT '',
+      url TEXT,
+      author TEXT,
+      published_at INTEGER,
+      book_id TEXT,
+      status TEXT NOT NULL DEFAULT 'pending',
+      error TEXT,
+      added_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL DEFAULT 0,
+      deleted_at INTEGER,
+      sync_version INTEGER DEFAULT 0,
+      last_modified_by TEXT
+    )
+  `);
+
       // Create indexes
       await database.execute(
         "CREATE INDEX IF NOT EXISTS idx_highlights_book ON highlights(book_id)",
@@ -508,6 +550,12 @@ export async function initDatabase(): Promise<void> {
       );
       await database.execute(
         "CREATE INDEX IF NOT EXISTS idx_reading_sessions_book ON reading_sessions(book_id)",
+      );
+      await database.execute(
+        "CREATE INDEX IF NOT EXISTS idx_rss_articles_feed ON rss_articles(feed_id)",
+      );
+      await database.execute(
+        "CREATE INDEX IF NOT EXISTS idx_rss_feeds_group ON rss_feeds(group_id)",
       );
       // Migrations: add columns that may be missing from older schema versions
       try {

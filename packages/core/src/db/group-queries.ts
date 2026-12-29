@@ -20,6 +20,21 @@ function rowToBookGroup(row: BookGroupRow): BookGroup {
   };
 }
 
+import { RSS_GROUP_ID, RSS_GROUP_NAME } from "../types/rss";
+
+/** Ensure the reserved RSS group exists; idempotent. Returns its id. */
+export async function ensureRssGroup(): Promise<string> {
+  const database = await getDB();
+  const rows = await database.select<{ id: string }>(
+    "SELECT id FROM book_groups WHERE id = ?",
+    [RSS_GROUP_ID],
+  );
+  if (rows.length === 0) {
+    await insertGroup({ id: RSS_GROUP_ID, name: RSS_GROUP_NAME, sortOrder: 0 });
+  }
+  return RSS_GROUP_ID;
+}
+
 export async function getGroups(): Promise<BookGroup[]> {
   const database = await getDB();
   const rows = await database.select<BookGroupRow>(
