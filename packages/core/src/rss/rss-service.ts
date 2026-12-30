@@ -43,7 +43,7 @@ const DEFAULT_UA =
   "Mozilla/5.0 (compatible; ReadAny/1.0; +https://github.com/codedogQBY/ReadAny)";
 const FETCH_TIMEOUT_MS = 15_000;
 /** How many feeds to fetch at once. Keeps the host happy without being serial. */
-const FETCH_CONCURRENCY = 4;
+const FETCH_CONCURRENCY = 6;
 
 function stableId(input: string): string {
   // djb2 — stable across platforms, good enough for ids.

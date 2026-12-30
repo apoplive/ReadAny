@@ -84,6 +84,7 @@ export async function buildEpub(
   const manifestItems: string[] = [];
   const spineItems: string[] = [];
   const navItems: string[] = [];
+  const ncxPoints: string[] = [];
 
   for (let index = 0; index < chapters.length; index++) {
     const chapter = chapters[index];
@@ -105,6 +106,11 @@ export async function buildEpub(
     manifestItems.push(`<item id="${id}" href="${href}" media-type="application/xhtml+xml"/>`);
     spineItems.push(`<itemref idref="${id}"/>`);
     navItems.push(`<li><a href="${href}">${esc(chapter.title)}</a></li>`);
+    ncxPoints.push(
+      `<navPoint id="navPoint-${index + 1}" playOrder="${index + 1}">` +
+        `<navLabel><text>${esc(chapter.title)}</text></navLabel>` +
+        `<content src="${href}"/></navPoint>`,
+    );
   }
 
   entries.push({
@@ -120,6 +126,22 @@ export async function buildEpub(
     '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
   );
 
+  const ncx = `<?xml version="1.0" encoding="UTF-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <head>
+    <meta name="dtb:uid" content="${uuid}"/>
+    <meta name="dtb:depth" content="1"/>
+    <meta name="dtb:totalPageCount" content="0"/>
+    <meta name="dtb:maxPageNumber" content="0"/>
+  </head>
+  <docTitle><text>${esc(options.title)}</text></docTitle>
+  <navMap>
+    ${ncxPoints.join("\n    ")}
+  </navMap>
+</ncx>`;
+  entries.push({ name: "OEBPS/toc.ncx", data: enc(ncx) });
+  manifestItems.push('<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>');
+
   const opf = `<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid" xml:lang="${esc(lang)}">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
@@ -134,7 +156,7 @@ export async function buildEpub(
   <manifest>
     ${manifestItems.join("\n    ")}
   </manifest>
-  <spine>
+  <spine toc="ncx">
     ${spineItems.join("\n    ")}
   </spine>
 </package>`;

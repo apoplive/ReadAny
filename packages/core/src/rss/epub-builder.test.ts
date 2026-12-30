@@ -55,6 +55,34 @@ describe("buildEpub", () => {
     expect(files.get("OEBPS/art1.xhtml")).toContain("<h1>A &amp; B &lt;C&gt;</h1>");
   });
 
+  it("includes a toc.ncx and nav outline listing every chapter", async () => {
+    const bytes = await buildEpub(
+      [
+        { title: "第一篇", bodyHtml: "<p>a</p>" },
+        { title: "第二篇", bodyHtml: "<p>b</p>" },
+        { title: "第三篇", bodyHtml: "<p>c</p>" },
+      ],
+      { title: "源" },
+    );
+    const files = await readEntries(bytes);
+
+    const ncx = files.get("OEBPS/toc.ncx") ?? "";
+    expect(ncx).toContain("navMap");
+    expect(ncx).toContain("<text>第一篇</text>");
+    expect(ncx).toContain("<text>第二篇</text>");
+    expect(ncx).toContain("<text>第三篇</text>");
+    expect(ncx).toContain('src="art3.xhtml"');
+
+    const nav = files.get("OEBPS/nav.xhtml") ?? "";
+    expect(nav).toContain('epub:type="toc"');
+    expect(nav).toContain("第三篇");
+
+    const opf = files.get("OEBPS/content.opf") ?? "";
+    // the spine points at the ncx so readers show the outline
+    expect(opf).toContain('<spine toc="ncx">');
+    expect(opf).toContain('href="toc.ncx"');
+  });
+
   it("throws when there are no chapters", async () => {
     await expect(buildEpub([], { title: "x" })).rejects.toThrow();
   });
