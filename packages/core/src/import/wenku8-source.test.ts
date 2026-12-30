@@ -20,13 +20,26 @@ function encodeGbk(value: string): string {
 }
 
 function gbkResponse(html: string): Response {
-  return new Response(str2gbk(html), {
+  return new Response(str2gbk(html) as unknown as BodyInit, {
     status: 200,
     headers: { "content-type": "text/html; charset=gbk" },
   });
 }
 
 describe("Wenku8Client", () => {
+  it("reports Cloudflare challenges as blocked instead of a download-permission error", async () => {
+    const fetcher = vi.fn(
+      async () =>
+        new Response("<html><title>Just a moment...</title></html>", {
+          status: 403,
+          headers: { "cf-mitigated": "challenge" },
+        }),
+    );
+    const client = new Wenku8Client(fetcher);
+
+    await expect(client.page(WENKU8_SOURCE_URL)).rejects.toMatchObject({ reason: "blocked" });
+  });
+
   it("loads the built-in catalog without reading a custom JSON source", async () => {
     const fetcher = vi.fn(async () => gbkResponse(listHtml));
     const client = new Wenku8Client(fetcher);

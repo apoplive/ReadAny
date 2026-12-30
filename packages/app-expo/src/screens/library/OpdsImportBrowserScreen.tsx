@@ -5,6 +5,7 @@ import {
   LinkIcon,
   Loader2Icon,
   SearchIcon,
+  Trash2Icon,
 } from "@/components/ui/Icon";
 import { useResponsiveLayout } from "@/hooks/use-responsive-layout";
 import type { RootStackParamList } from "@/navigation/RootNavigator";
@@ -22,6 +23,7 @@ import {
 } from "@readany/core/import/book-source";
 import { createLightNovelSourceAdapter } from "@readany/core/import/light-novel-source";
 import { OPDS_PRESETS, downloadBookFromUrl } from "@readany/core/import/opds-client";
+import { useOpdsSourceStore } from "@readany/core/stores/opds-source-store";
 import { File, Paths } from "expo-file-system";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -72,8 +74,15 @@ function CatalogImportBrowserScreen({
   const colors = useColors();
   const layout = useResponsiveLayout();
   const importBooks = useLibraryStore((state) => state.importBooks);
+  const savedSources = useOpdsSourceStore((state) => state.sources);
+  const addSavedSource = useOpdsSourceStore((state) => state.addSource);
+  const updateSavedSource = useOpdsSourceStore((state) => state.updateSource);
+  const removeSavedSource = useOpdsSourceStore((state) => state.removeSource);
   const [mode, setMode] = useState<Mode>("catalog");
   const [sourceId, setSourceId] = useState(isLightNovel ? "" : OPDS_PRESETS[0].id);
+  const [sourceName, setSourceName] = useState(
+    isLightNovel ? t("library.lightNovel.defaultSourceName", "轻小说文库") : OPDS_PRESETS[0].title,
+  );
   const [address, setAddress] = useState(isLightNovel ? "" : OPDS_PRESETS[0].url);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -83,6 +92,8 @@ function CatalogImportBrowserScreen({
   const [importingKey, setImportingKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const preset = OPDS_PRESETS.find((item) => item.id === sourceId);
+  const matchingSavedSources = savedSources.filter((source) => source.kind === kind);
+  const savedSource = matchingSavedSources.find((source) => source.id === sourceId);
   const {
     page,
     historyLength,
@@ -233,6 +244,15 @@ function CatalogImportBrowserScreen({
           fontSize: fontSize.xs,
           fontWeight: fontWeight.medium,
         },
+        savedSourceRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+        deleteButton: {
+          width: 40,
+          height: 40,
+          borderRadius: radius.full,
+          alignItems: "center",
+          justifyContent: "center",
+          backgroundColor: colors.card,
+        },
         row: { flexDirection: "row", alignItems: "center", gap: 8 },
         helper: { fontSize: fontSize.xs, lineHeight: 18, color: colors.mutedForeground },
         error: { fontSize: fontSize.sm, lineHeight: 20, color: "#dc2626" },
@@ -296,6 +316,11 @@ function CatalogImportBrowserScreen({
       download: ["library.opds.badDownload", "下载内容不是有效的 EPUB 或 PDF 文件。"],
       upload: ["library.calibre.uploadFailed", "服务器拒绝了上传，请检查文件格式和账号上传权限。"],
       size: ["library.opds.tooLarge", "文件超过 300 MB，无法通过应用直接导入。"],
+      quota: ["library.opds.requestFailed", "已达到站点下载限制，请稍后重试。"],
+      blocked: [
+        "library.opds.blocked",
+        "站点要求完成浏览器验证或暂时阻止了应用访问，请稍后重试或更换书源。",
+      ],
       http: ["library.opds.requestFailed", "请求失败，请检查网络或稍后重试。"],
     };
     const item = messages[reason] ?? messages.http;
@@ -306,12 +331,58 @@ function CatalogImportBrowserScreen({
 
   const chooseSource = (id: string) => {
     const nextPreset = OPDS_PRESETS.find((item) => item.id === id);
+    const nextSaved = savedSources.find((source) => source.id === id);
     setSourceId(id);
-    setAddress(nextPreset?.url ?? "");
-    setUsername("");
-    setPassword("");
+    setSourceName(nextSaved?.name ?? nextPreset?.title ?? "");
+    setAddress(nextSaved?.url ?? nextPreset?.url ?? "");
+    setUsername(nextSaved?.username ?? "");
+    setPassword(nextSaved?.password ?? "");
     reset();
     setError(null);
+  };
+
+  const saveSource = () => {
+    const name = sourceName.trim();
+    const url = address.trim();
+    if (!name || !url) return;
+    const id = savedSource
+      ? savedSource.id
+      : addSavedSource({
+          name,
+          url,
+          username: username.trim() || undefined,
+          password: password || undefined,
+          kind,
+        });
+    if (savedSource) {
+      updateSavedSource(id, {
+        name,
+        url,
+        username: username.trim() || undefined,
+        password: password || undefined,
+        kind,
+      });
+    }
+    setSourceId(id);
+    Alert.alert(t("library.opds.sourceSaved", "书库已保存"));
+  };
+
+  const deleteSavedSource = (id: string) => {
+    removeSavedSource(id);
+    if (sourceId !== id) return;
+    reset();
+    setError(null);
+    setUsername("");
+    setPassword("");
+    if (isLightNovel) {
+      setSourceId("");
+      setSourceName(t("library.lightNovel.defaultSourceName", "轻小说文库"));
+      setAddress("");
+    } else {
+      setSourceId(OPDS_PRESETS[0].id);
+      setSourceName(OPDS_PRESETS[0].title);
+      setAddress(OPDS_PRESETS[0].url);
+    }
   };
 
   const restartSource = () => {
@@ -322,6 +393,7 @@ function CatalogImportBrowserScreen({
     if (isLightNovel) {
       setSourceId("");
       setAddress("");
+      setSourceName(t("library.lightNovel.defaultSourceName", "轻小说文库"));
     } else {
       chooseSource(sourceId);
     }
@@ -544,6 +616,41 @@ function CatalogImportBrowserScreen({
                   </Text>
                 </TouchableOpacity>
               )}
+              {matchingSavedSources.map((source) => (
+                <View key={source.id} style={s.savedSourceRow}>
+                  <TouchableOpacity
+                    style={[
+                      s.card,
+                      { flex: 1 },
+                      sourceId === source.id && s.cardSelected,
+                    ]}
+                    onPress={() => chooseSource(source.id)}
+                    disabled={busy}
+                  >
+                    <Text style={s.cardTitle} numberOfLines={1}>
+                      {source.name}
+                    </Text>
+                    <Text style={s.cardDesc} numberOfLines={1}>
+                      {source.url}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={s.deleteButton}
+                    onPress={() => deleteSavedSource(source.id)}
+                    disabled={busy}
+                  >
+                    <Trash2Icon size={16} color={colors.mutedForeground} />
+                  </TouchableOpacity>
+                </View>
+              ))}
+              <TextInput
+                style={s.input}
+                placeholder={t("library.opds.sourceName", "书库名称")}
+                placeholderTextColor={colors.mutedForeground}
+                value={sourceName}
+                onChangeText={setSourceName}
+                editable={!busy}
+              />
               <TextInput
                 style={s.input}
                 placeholder={
@@ -559,7 +666,10 @@ function CatalogImportBrowserScreen({
                 onChangeText={setAddress}
                 editable={!busy}
               />
-              {(isLightNovel || preset?.authRequired || sourceId === "custom") && (
+              {(isLightNovel ||
+                preset?.authRequired ||
+                sourceId === "custom" ||
+                Boolean(savedSource)) && (
                 <>
                   <TextInput
                     style={s.input}
@@ -591,22 +701,35 @@ function CatalogImportBrowserScreen({
                   )}
                 </Text>
               )}
-              <TouchableOpacity
-                style={s.primaryButton}
-                onPress={() => void connect()}
-                disabled={busy || !address.trim()}
-              >
-                {busy ? (
-                  <Loader2Icon size={18} color={colors.primaryForeground} />
-                ) : (
-                  <GlobeIcon size={18} color={colors.primaryForeground} />
-                )}
-                <Text style={s.primaryText}>
-                  {isLightNovel
-                    ? t("library.lightNovel.openCatalog", "打开轻小说书源")
-                    : t("library.opds.openCatalog", "打开书库")}
-                </Text>
-              </TouchableOpacity>
+              <View style={s.row}>
+                <TouchableOpacity
+                  style={[s.primaryButton, { flex: 1 }]}
+                  onPress={() => void connect()}
+                  disabled={busy || !address.trim()}
+                >
+                  {busy ? (
+                    <Loader2Icon size={18} color={colors.primaryForeground} />
+                  ) : (
+                    <GlobeIcon size={18} color={colors.primaryForeground} />
+                  )}
+                  <Text style={s.primaryText}>
+                    {isLightNovel
+                      ? t("library.lightNovel.openCatalog", "打开轻小说书源")
+                      : t("library.opds.openCatalog", "打开书库")}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={s.secondaryButton}
+                  onPress={saveSource}
+                  disabled={busy || !sourceName.trim() || !address.trim()}
+                >
+                  <Text style={s.secondaryText}>
+                    {savedSource
+                      ? t("common.save", "保存")
+                      : t("library.opds.saveSource", "保存书库")}
+                  </Text>
+                </TouchableOpacity>
+              </View>
             </>
           ) : (
             <>
@@ -649,6 +772,7 @@ function CatalogImportBrowserScreen({
               <Text style={s.sectionTitle}>
                 {page.title ||
                   preset?.title ||
+                  savedSource?.name ||
                   (isLightNovel
                     ? t("library.lightNovel.catalog", "轻小说目录")
                     : t("library.opds.catalog", "OPDS 目录"))}

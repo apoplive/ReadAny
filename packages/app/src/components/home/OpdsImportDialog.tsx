@@ -24,9 +24,10 @@ import {
   createLightNovelSourceAdapter,
 } from "@readany/core/import/light-novel-source";
 import { OPDS_PRESETS, downloadBookFromUrl } from "@readany/core/import/opds-client";
+import { useOpdsSourceStore } from "@readany/core/stores/opds-source-store";
 import { join, tempDir } from "@tauri-apps/api/path";
 import { mkdir, remove, writeFile } from "@tauri-apps/plugin-fs";
-import { ArrowLeft, BookOpen, Globe, Link2, Loader2, Search } from "lucide-react";
+import { ArrowLeft, BookOpen, Globe, Link2, Loader2, Save, Search, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -49,6 +50,10 @@ function reasonMessage(
     download: ["library.opds.badDownload", "下载内容不是有效的 EPUB 或 PDF 文件。"],
     upload: ["library.calibre.uploadFailed", "服务器拒绝了上传，请检查文件格式和账号上传权限。"],
     size: ["library.opds.tooLarge", "文件超过 300 MB，无法通过应用直接导入。"],
+    blocked: [
+      "library.opds.blocked",
+      "站点要求完成浏览器验证或暂时阻止了应用访问，请稍后重试或更换书源。",
+    ],
     http: ["library.opds.requestFailed", "请求失败，请检查网络或稍后重试。"],
   };
   const message = messages[reason] ?? messages.http;
@@ -81,8 +86,15 @@ function CatalogImportDialog({
   const { t } = useTranslation();
   const isLightNovel = kind === "light-novel";
   const importBooks = useLibraryStore((state) => state.importBooks);
+  const savedSources = useOpdsSourceStore((state) => state.sources);
+  const addSavedSource = useOpdsSourceStore((state) => state.addSource);
+  const updateSavedSource = useOpdsSourceStore((state) => state.updateSource);
+  const removeSavedSource = useOpdsSourceStore((state) => state.removeSource);
   const [mode, setMode] = useState<Mode>("catalog");
   const [sourceId, setSourceId] = useState(isLightNovel ? "" : OPDS_PRESETS[0].id);
+  const [sourceName, setSourceName] = useState(
+    isLightNovel ? t("library.lightNovel.defaultSourceName", "轻小说文库") : OPDS_PRESETS[0].title,
+  );
   const [address, setAddress] = useState(isLightNovel ? WENKU8_SOURCE_URL : OPDS_PRESETS[0].url);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -94,6 +106,8 @@ function CatalogImportDialog({
   const [directBusy, setDirectBusy] = useState(false);
   const autoConnected = useRef(false);
   const preset = OPDS_PRESETS.find((item) => item.id === sourceId);
+  const matchingSavedSources = savedSources.filter((source) => source.kind === kind);
+  const savedSource = matchingSavedSources.find((source) => source.id === sourceId);
   const {
     page,
     historyLength,
@@ -116,9 +130,57 @@ function CatalogImportDialog({
     setError("");
     setQuery("");
     const nextPreset = OPDS_PRESETS.find((item) => item.id === id);
-    setAddress(nextPreset?.url ?? "");
-    setUsername("");
-    setPassword("");
+    const nextSaved = savedSources.find((source) => source.id === id);
+    setSourceName(nextSaved?.name ?? nextPreset?.title ?? "");
+    setAddress(nextSaved?.url ?? nextPreset?.url ?? "");
+    setUsername(nextSaved?.username ?? "");
+    setPassword(nextSaved?.password ?? "");
+  };
+
+  const saveSource = () => {
+    const name = sourceName.trim();
+    const url = address.trim();
+    if (!name || !url) return;
+    const id = savedSource
+      ? savedSource.id
+      : addSavedSource({
+          name,
+          url,
+          username: username.trim() || undefined,
+          password: password || undefined,
+          kind,
+        });
+    if (savedSource) {
+      updateSavedSource(id, {
+        name,
+        url,
+        username: username.trim() || undefined,
+        password: password || undefined,
+        kind,
+      });
+    }
+    setSourceId(id);
+    toast.success(t("library.opds.sourceSaved", "书库已保存"));
+  };
+
+  const deleteSavedSource = (id: string) => {
+    removeSavedSource(id);
+    if (sourceId === id) {
+      reset();
+      setError("");
+      setQuery("");
+      if (isLightNovel) {
+        setSourceId("");
+        setSourceName("");
+        setAddress(WENKU8_SOURCE_URL);
+      } else {
+        setSourceId(OPDS_PRESETS[0].id);
+        setSourceName(OPDS_PRESETS[0].title);
+        setAddress(OPDS_PRESETS[0].url);
+      }
+      setUsername("");
+      setPassword("");
+    }
   };
 
   const connect = () => {
@@ -145,6 +207,7 @@ function CatalogImportDialog({
     if (isLightNovel) {
       setAddress(WENKU8_SOURCE_URL);
       setSourceId("");
+      setSourceName(t("library.lightNovel.defaultSourceName", "轻小说文库"));
     } else {
       chooseSource(sourceId);
     }
@@ -316,9 +379,9 @@ function CatalogImportDialog({
           </div>
         ) : !page ? (
           <div className="space-y-3">
-            {!isLightNovel && (
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {OPDS_PRESETS.map((item) => (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {!isLightNovel &&
+                OPDS_PRESETS.map((item) => (
                   <button
                     key={item.id}
                     type="button"
@@ -339,6 +402,7 @@ function CatalogImportDialog({
                     </p>
                   </button>
                 ))}
+              {!isLightNovel && (
                 <button
                   type="button"
                   className={`rounded-lg border p-3 text-left transition-colors ${
@@ -357,8 +421,41 @@ function CatalogImportDialog({
                     )}
                   </p>
                 </button>
-              </div>
-            )}
+              )}
+              {matchingSavedSources.map((source) => (
+                <div key={source.id} className="relative">
+                  <button
+                    type="button"
+                    className={`w-full rounded-lg border p-3 pr-10 text-left transition-colors ${
+                      sourceId === source.id ? "border-primary bg-primary/5" : "hover:bg-muted/60"
+                    }`}
+                    onClick={() => chooseSource(source.id)}
+                    disabled={busy}
+                  >
+                    <span className="block truncate font-medium">{source.name}</span>
+                    <span className="mt-1 block truncate text-xs text-muted-foreground">
+                      {source.url}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="absolute right-2 top-2 rounded p-1 text-muted-foreground hover:bg-muted hover:text-destructive"
+                    onClick={() => deleteSavedSource(source.id)}
+                    disabled={busy}
+                    title={t("library.opds.deleteSource", "删除书库")}
+                  >
+                    <Trash2 className="size-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+            <Input
+              aria-label={t("library.opds.sourceName", "书库名称")}
+              placeholder={t("library.opds.sourceName", "书库名称")}
+              value={sourceName}
+              onChange={(event) => setSourceName(event.target.value)}
+              disabled={busy}
+            />
             <Input
               aria-label={
                 isLightNovel
@@ -375,7 +472,8 @@ function CatalogImportDialog({
             />
             {((isLightNovel && address.trim() !== WENKU8_SOURCE_URL) ||
               preset?.authRequired ||
-              sourceId === "custom") && (
+              sourceId === "custom" ||
+              Boolean(savedSource)) && (
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <Input
                   aria-label={t("library.opds.username", "用户名（可选）")}
@@ -405,12 +503,25 @@ function CatalogImportDialog({
                 )}
               </p>
             )}
-            <Button type="button" onClick={connect} disabled={busy || !address.trim()}>
-              {busy && <Loader2 className="size-4 animate-spin" />}
-              {isLightNovel
-                ? t("library.lightNovel.openCatalog", "打开轻小说书源")
-                : t("library.opds.openCatalog", "打开书库")}
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" onClick={connect} disabled={busy || !address.trim()}>
+                {busy && <Loader2 className="size-4 animate-spin" />}
+                {isLightNovel
+                  ? t("library.lightNovel.openCatalog", "打开轻小说书源")
+                  : t("library.opds.openCatalog", "打开书库")}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={saveSource}
+                disabled={busy || !sourceName.trim() || !address.trim()}
+              >
+                <Save className="size-4" />
+                {savedSource
+                  ? t("common.save", "保存")
+                  : t("library.opds.saveSource", "保存书库")}
+              </Button>
+            </div>
           </div>
         ) : (
           <div className="space-y-3">
@@ -458,6 +569,7 @@ function CatalogImportDialog({
               <h3 className="truncate font-semibold">
                 {page.title ||
                   preset?.title ||
+                  savedSource?.name ||
                   (isLightNovel
                     ? t("library.lightNovel.catalog", "轻小说目录")
                     : t("library.opds.catalog", "OPDS 目录"))}

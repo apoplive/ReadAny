@@ -2,29 +2,65 @@ import * as FileSystem from "expo-file-system/legacy";
 import { InferenceSession, Tensor } from "onnxruntime-react-native";
 import type { ILocalEmbeddingEngine } from "@readany/core/ai/local-embedding-service";
 
-const MAX_TOKENS = 128;
-const DOWNLOAD_TIMEOUT_MS = 30_000;
+const DOWNLOAD_TIMEOUT_MS = 15 * 60_000;
 
 type PoolingStrategy = "cls" | "mean";
-type MobileModel = { hfModelId: string; pooling: PoolingStrategy };
+type MobileModel = { hfModelId: string; pooling: PoolingStrategy; maxTokens: number };
 
 const MOBILE_MODELS: Record<string, MobileModel> = {
   "bge-small-zh-v1.5": {
     hfModelId: "Xenova/bge-small-zh-v1.5",
     pooling: "cls",
+    maxTokens: 128,
   },
   "all-MiniLM-L6-v2": {
     hfModelId: "Xenova/all-MiniLM-L6-v2",
     pooling: "mean",
+    maxTokens: 128,
+  },
+  "bge-small-en-v1.5": {
+    hfModelId: "Xenova/bge-small-en-v1.5",
+    pooling: "cls",
+    maxTokens: 128,
+  },
+  "multilingual-e5-small": {
+    hfModelId: "Xenova/multilingual-e5-small",
+    pooling: "mean",
+    maxTokens: 128,
+  },
+  "bge-m3": {
+    hfModelId: "Xenova/bge-m3",
+    pooling: "cls",
+    maxTokens: 256,
   },
 };
 
-type TokenizerFile = { model?: { vocab?: Record<string, number>; unk_token?: string } };
+type TokenizerModel = {
+  type?: string;
+  vocab?: Record<string, number> | Array<[string, number]>;
+  unk_id?: number;
+  unk_token?: string;
+};
+
+type TokenizerFile = {
+  model?: TokenizerModel;
+  added_tokens?: Array<{ id?: number; content?: string }>;
+};
+
+type LoadedTokenizer =
+  | { type: "wordpiece"; vocab: Record<string, number> }
+  | {
+      type: "unigram";
+      vocab: Map<string, { id: number; score: number }>;
+      unkId: number;
+      bosId: number;
+      eosId: number;
+    };
 
 /** Native Android/iOS implementation for the compact Chinese BGE model. */
 export class NativeOnnxEmbeddingEngine implements ILocalEmbeddingEngine {
   private session: InferenceSession | null = null;
-  private vocab: Record<string, number> | null = null;
+  private tokenizer: LoadedTokenizer | null = null;
   private loadedModelId: string | null = null;
 
   init(): void {}
@@ -32,7 +68,7 @@ export class NativeOnnxEmbeddingEngine implements ILocalEmbeddingEngine {
   async load(modelId: string, _hfModelId: string, onProgress?: (p: number) => void): Promise<void> {
     const model = MOBILE_MODELS[modelId];
     if (!model) throw new Error(`Unsupported mobile local embedding model: ${modelId}`);
-    if (this.session && this.vocab && this.loadedModelId === modelId) return;
+    if (this.session && this.tokenizer && this.loadedModelId === modelId) return;
     await this.dispose();
     const directory = `${FileSystem.documentDirectory}readany-models/${modelId}`;
     await FileSystem.makeDirectoryAsync(directory, { intermediates: true });
@@ -50,8 +86,7 @@ export class NativeOnnxEmbeddingEngine implements ILocalEmbeddingEngine {
     await this.download(`${modelBase}/onnx/model_quantized.onnx`, modelPath, 0, 88, onProgress);
     await this.download(`${modelBase}/tokenizer.json`, tokenizerPath, 88, 100, onProgress);
     const tokenizer = JSON.parse(await FileSystem.readAsStringAsync(tokenizerPath)) as TokenizerFile;
-    if (!tokenizer.model?.vocab) throw new Error("Downloaded tokenizer is missing its vocabulary.");
-    this.vocab = tokenizer.model.vocab;
+    this.tokenizer = parseTokenizer(tokenizer);
     this.session = await InferenceSession.create(modelPath, {
       executionProviders: ["nnapi", "cpu"],
       graphOptimizationLevel: "all",
@@ -63,33 +98,41 @@ export class NativeOnnxEmbeddingEngine implements ILocalEmbeddingEngine {
 
   async generate(modelId: string, texts: string[], onItemProgress?: (done: number, total: number) => void): Promise<number[][]> {
     await this.load(modelId, "");
-    if (!this.session || !this.vocab) throw new Error("Local embedding model did not initialize.");
+    if (!this.session || !this.tokenizer) throw new Error("Local embedding model did not initialize.");
+    const model = MOBILE_MODELS[modelId];
     const output: number[][] = [];
     for (let index = 0; index < texts.length; index++) {
-      const tokens = encodeWordPiece(texts[index], this.vocab);
-      const ids = new BigInt64Array(MAX_TOKENS);
-      const mask = new BigInt64Array(MAX_TOKENS);
-      const types = new BigInt64Array(MAX_TOKENS);
+      const tokens = encodeTokens(texts[index], this.tokenizer, model.maxTokens);
+      const ids = new BigInt64Array(model.maxTokens);
+      const mask = new BigInt64Array(model.maxTokens);
+      const types = new BigInt64Array(model.maxTokens);
       for (let i = 0; i < tokens.length; i++) { ids[i] = BigInt(tokens[i]); mask[i] = 1n; }
       const feeds: Record<string, Tensor> = {
-        input_ids: new Tensor(ids, [1, MAX_TOKENS]),
-        attention_mask: new Tensor(mask, [1, MAX_TOKENS]),
+        input_ids: new Tensor(ids, [1, model.maxTokens]),
+        attention_mask: new Tensor(mask, [1, model.maxTokens]),
       };
-      if (this.session.inputNames.includes("token_type_ids")) feeds.token_type_ids = new Tensor(types, [1, MAX_TOKENS]);
+      if (this.session.inputNames.includes("token_type_ids")) {
+        feeds.token_type_ids = new Tensor(types, [1, model.maxTokens]);
+      }
       const result = await this.session.run(feeds);
-      const tensor = result.last_hidden_state ?? result[Object.keys(result)[0]];
+      const tensor = result.sentence_embedding ?? result.last_hidden_state ?? result[Object.keys(result)[0]];
       if (!tensor || !(tensor.data instanceof Float32Array)) throw new Error("Local model returned no float embedding output.");
-      output.push(
-        MOBILE_MODELS[modelId].pooling === "cls"
-          ? clsPoolAndNormalize(tensor.data)
-          : meanPoolAndNormalize(tensor.data, tokens.length),
-      );
+      const dimensions = Array.from(tensor.dims ?? []);
+      if (dimensions.length === 2) {
+        output.push(normalizeVector(Array.from(tensor.data)));
+      } else {
+        output.push(
+          model.pooling === "cls"
+            ? clsPoolAndNormalize(tensor.data, model.maxTokens)
+            : meanPoolAndNormalize(tensor.data, tokens.length, model.maxTokens),
+        );
+      }
       onItemProgress?.(index + 1, texts.length);
     }
     return output;
   }
 
-  async dispose(): Promise<void> { this.session = null; this.vocab = null; this.loadedModelId = null; }
+  async dispose(): Promise<void> { this.session = null; this.tokenizer = null; this.loadedModelId = null; }
 
   async clearCache(hfModelId: string): Promise<void> {
     await this.dispose();
@@ -123,7 +166,47 @@ export class NativeOnnxEmbeddingEngine implements ILocalEmbeddingEngine {
   }
 }
 
-function encodeWordPiece(text: string, vocab: Record<string, number>): number[] {
+function parseTokenizer(file: TokenizerFile): LoadedTokenizer {
+  const model = file.model;
+  if (!model?.vocab) throw new Error("Downloaded tokenizer is missing its vocabulary.");
+  if (model.type?.toLowerCase() === "unigram" && Array.isArray(model.vocab)) {
+    const vocab = new Map<string, { id: number; score: number }>();
+    for (let id = 0; id < model.vocab.length; id++) {
+      const item = model.vocab[id];
+      if (Array.isArray(item) && typeof item[0] === "string" && typeof item[1] === "number") {
+        vocab.set(item[0], { id, score: item[1] });
+      }
+    }
+    const special = new Map(
+      (file.added_tokens ?? [])
+        .filter((item) => item.content && typeof item.id === "number")
+        .map((item) => [item.content as string, item.id as number]),
+    );
+    return {
+      type: "unigram",
+      vocab,
+      unkId: model.unk_id ?? special.get("<unk>") ?? 3,
+      bosId: special.get("<s>") ?? 0,
+      eosId: special.get("</s>") ?? 2,
+    };
+  }
+  if (!Array.isArray(model.vocab)) return { type: "wordpiece", vocab: model.vocab };
+  const vocab: Record<string, number> = {};
+  for (const item of model.vocab) {
+    if (Array.isArray(item) && typeof item[0] === "string" && typeof item[1] === "number") {
+      vocab[item[0]] = item[1];
+    }
+  }
+  return { type: "wordpiece", vocab };
+}
+
+function encodeTokens(text: string, tokenizer: LoadedTokenizer, maxTokens: number): number[] {
+  return tokenizer.type === "unigram"
+    ? encodeUnigram(text, tokenizer, maxTokens)
+    : encodeWordPiece(text, tokenizer.vocab, maxTokens);
+}
+
+function encodeWordPiece(text: string, vocab: Record<string, number>, maxTokens: number): number[] {
   const unk = vocab["[UNK]"] ?? 100, cls = vocab["[CLS]"] ?? 101, sep = vocab["[SEP]"] ?? 102;
   const ids = [cls];
   // BERT's BasicTokenizer surrounds each CJK code point with whitespace before
@@ -141,9 +224,53 @@ function encodeWordPiece(text: string, vocab: Record<string, number>): number[] 
       if (found === undefined) failed = true; else { parts.push(found); cursor = end; }
     }
     ids.push(...(failed ? [unk] : parts));
-    if (ids.length >= MAX_TOKENS - 1) break;
+    if (ids.length >= maxTokens - 1) break;
   }
-  ids.push(sep); return ids.slice(0, MAX_TOKENS);
+  ids.push(sep); return ids.slice(0, maxTokens);
+}
+
+function encodeUnigram(text: string, tokenizer: LoadedTokenizer & { type: "unigram" }, maxTokens: number): number[] {
+  const normalized = `▁${text
+    .normalize("NFKC")
+    .trim()
+    .toLocaleLowerCase()
+    .replace(/\s+/g, "▁")}`;
+  const chars = Array.from(normalized);
+  const best = new Array<number>(chars.length + 1).fill(Number.NEGATIVE_INFINITY);
+  const previous = new Array<number>(chars.length + 1).fill(-1);
+  const previousToken = new Array<number>(chars.length + 1).fill(-1);
+  best[0] = 0;
+
+  for (let start = 0; start < chars.length; start++) {
+    if (!Number.isFinite(best[start])) continue;
+    let found = false;
+    const maxEnd = Math.min(chars.length, start + 48);
+    for (let end = start + 1; end <= maxEnd; end++) {
+      const piece = chars.slice(start, end).join("");
+      const token = tokenizer.vocab.get(piece);
+      if (!token) continue;
+      found = true;
+      const score = best[start] + token.score;
+      if (score > best[end]) {
+        best[end] = score;
+        previous[end] = start;
+        previousToken[end] = token.id;
+      }
+    }
+    if (!found && best[start + 1] < best[start] - 20) {
+      best[start + 1] = best[start] - 20;
+      previous[start + 1] = start;
+      previousToken[start + 1] = tokenizer.unkId;
+    }
+  }
+
+  const pieces: number[] = [];
+  for (let cursor = chars.length; cursor > 0; cursor = previous[cursor]) {
+    if (previous[cursor] < 0) break;
+    pieces.push(previousToken[cursor]);
+  }
+  pieces.reverse();
+  return [tokenizer.bosId, ...pieces, tokenizer.eosId].slice(0, maxTokens);
 }
 
 function isCjk(char: string): boolean {
@@ -156,26 +283,28 @@ function isCjk(char: string): boolean {
   );
 }
 
-function clsPoolAndNormalize(data: Float32Array): number[] {
-  const dimension = data.length / MAX_TOKENS;
-  if (!Number.isInteger(dimension) || dimension <= 0) throw new Error("Local model returned an invalid embedding shape.");
-  const output = Array.from(data.subarray(0, dimension));
-  let norm = 0; for (let d = 0; d < dimension; d++) norm += output[d] ** 2;
-  norm = Math.sqrt(norm) || 1; return output.map((value) => value / norm);
+function normalizeVector(values: number[]): number[] {
+  let norm = 0;
+  for (const value of values) norm += value ** 2;
+  norm = Math.sqrt(norm) || 1;
+  return values.map((value) => value / norm);
 }
 
-function meanPoolAndNormalize(data: Float32Array, tokenCount: number): number[] {
-  const dimension = data.length / MAX_TOKENS;
+function clsPoolAndNormalize(data: Float32Array, sequenceLength: number): number[] {
+  const dimension = data.length / sequenceLength;
+  if (!Number.isInteger(dimension) || dimension <= 0) throw new Error("Local model returned an invalid embedding shape.");
+  return normalizeVector(Array.from(data.subarray(0, dimension)));
+}
+
+function meanPoolAndNormalize(data: Float32Array, tokenCount: number, sequenceLength: number): number[] {
+  const dimension = data.length / sequenceLength;
   if (!Number.isInteger(dimension) || dimension <= 0) throw new Error("Local model returned an invalid embedding shape.");
   const output = new Array<number>(dimension).fill(0);
   for (let token = 0; token < tokenCount; token++) {
     for (let d = 0; d < dimension; d++) output[d] += data[token * dimension + d];
   }
-  let norm = 0;
   for (let d = 0; d < dimension; d++) {
     output[d] /= tokenCount;
-    norm += output[d] ** 2;
   }
-  norm = Math.sqrt(norm) || 1;
-  return output.map((value) => value / norm);
+  return normalizeVector(output);
 }

@@ -1,5 +1,6 @@
 export { WebDavClient } from "./webdav-client";
 export { syncFiles, downloadBookFile } from "./sync-files";
+export { syncOpdsSources } from "./opds-source-sync";
 export type { SyncFilesOptions } from "./sync-files";
 export { parallelLimit } from "./sync-transfer";
 export { runSimpleSync, collectChanges, applyChanges } from "./simple-sync";

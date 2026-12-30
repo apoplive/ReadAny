@@ -885,8 +885,7 @@ export function DesktopImportActions({ children, align = "end" }: DesktopImportA
         >
           <DropdownMenuItem
             className="items-center gap-3 rounded-xl px-3 py-2.5"
-            onSelect={(event) => {
-              event.preventDefault();
+            onSelect={() => {
               void handleLocalImport();
             }}
           >
@@ -902,8 +901,7 @@ export function DesktopImportActions({ children, align = "end" }: DesktopImportA
 
           <DropdownMenuItem
             className="items-center gap-3 rounded-xl px-3 py-2.5"
-            onSelect={(event) => {
-              event.preventDefault();
+            onSelect={() => {
               void handleOpenSavedWebDav();
             }}
           >
@@ -919,8 +917,7 @@ export function DesktopImportActions({ children, align = "end" }: DesktopImportA
 
           <DropdownMenuItem
             className="items-center gap-3 rounded-xl px-3 py-2.5"
-            onSelect={(event) => {
-              event.preventDefault();
+            onSelect={() => {
               setTemporaryOpen(true);
             }}
           >
@@ -935,8 +932,7 @@ export function DesktopImportActions({ children, align = "end" }: DesktopImportA
           <DropdownMenuSeparator className="mx-2" />
           <DropdownMenuItem
             className="items-center gap-3 rounded-xl px-3 py-2.5"
-            onSelect={(event) => {
-              event.preventDefault();
+            onSelect={() => {
               setCalibreOpen(true);
             }}
           >
@@ -951,8 +947,7 @@ export function DesktopImportActions({ children, align = "end" }: DesktopImportA
           <DropdownMenuSeparator className="mx-2" />
           <DropdownMenuItem
             className="items-center gap-3 rounded-xl px-3 py-2.5"
-            onSelect={(event) => {
-              event.preventDefault();
+            onSelect={() => {
               setOpdsOpen(true);
             }}
           >
@@ -967,8 +962,7 @@ export function DesktopImportActions({ children, align = "end" }: DesktopImportA
           <DropdownMenuSeparator className="mx-2" />
           <DropdownMenuItem
             className="items-center gap-3 rounded-xl px-3 py-2.5"
-            onSelect={(event) => {
-              event.preventDefault();
+            onSelect={() => {
               setLightNovelOpen(true);
             }}
           >
@@ -983,8 +977,7 @@ export function DesktopImportActions({ children, align = "end" }: DesktopImportA
           <DropdownMenuSeparator className="mx-2" />
           <DropdownMenuItem
             className="items-center gap-3 rounded-xl px-3 py-2.5"
-            onSelect={(event) => {
-              event.preventDefault();
+            onSelect={() => {
               setZlibraryOpen(true);
             }}
           >

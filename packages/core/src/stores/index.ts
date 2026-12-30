@@ -42,6 +42,8 @@ export type { DictionaryStoreState } from "./dictionary-store";
 
 export { useCharacterLensStore } from "./character-lens-store";
 export type { CharacterLensStoreState, CharacterLensUpsert } from "./character-lens-store";
+export { useOpdsSourceStore } from "./opds-source-store";
+export type { OpdsSourceStoreState, SavedOpdsSource } from "./opds-source-store";
 
 export { useVectorModelStore } from "./vector-model-store";
 export type { BuiltinModelStatus, BuiltinModelState, VectorModelState } from "./vector-model-store";

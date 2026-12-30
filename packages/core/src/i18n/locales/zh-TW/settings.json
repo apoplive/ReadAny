@@ -235,6 +235,7 @@
     "vm_model_desc_bgeEn": "高品質英文嵌入",
     "vm_model_desc_bgeZh": "高品質中文嵌入",
     "vm_model_desc_e5": "多語言支援，綜合效能好",
+    "vm_model_desc_bgeM3": "最新多語言綜合模型，長文本與跨語言檢索效果更好",
     "vm_lang_en": "英文",
     "vm_lang_zh": "中文",
     "vm_lang_multi": "100+ 語言",

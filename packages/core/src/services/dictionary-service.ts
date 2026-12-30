@@ -20,6 +20,21 @@ import { getPlatformService } from "./platform";
 const DICTIONARY_DIR = "dictionaries";
 const REMOTE_DICTIONARY_DIR = "/readany/sync/dictionaries";
 const packCache = new Map<string, DictionaryEntry[]>();
+const lookupCache = new Map<string, DictionaryLookupResult | null>();
+const MAX_LOOKUP_CACHE_ENTRIES = 256;
+
+function clearLookupCache(): void {
+  lookupCache.clear();
+}
+
+function cacheLookup(key: string, result: DictionaryLookupResult | null): DictionaryLookupResult | null {
+  if (lookupCache.size >= MAX_LOOKUP_CACHE_ENTRIES) {
+    const oldest = lookupCache.keys().next().value;
+    if (oldest) lookupCache.delete(oldest);
+  }
+  lookupCache.set(key, result);
+  return result;
+}
 
 function createId(): string {
   try {
@@ -171,6 +186,7 @@ export async function installDictionaryFiles(
     useDictionaryStore.getState().addDictionary(meta);
     installed.push(meta);
   }
+  clearLookupCache();
   return installed;
 }
 
@@ -338,26 +354,28 @@ export async function syncDictionaryPacks(
       }
     }
 
-    for (const file of remoteFiles) {
-      const id = file.name.replace(/\.json$/i, "");
-      if (!id || useDictionaryStore.getState().dictionaries.some((item) => item.id === id)) {
-        continue;
-      }
-      try {
-        const bytes = await backend.get(`${REMOTE_DICTIONARY_DIR}/${file.name}`);
-        const pack = parseSyncedDictionaryPack(bytes, id);
-        const localPath = await platform.joinPath(directory, `${id}.json`);
-        await platform.writeFile(localPath, bytes);
-        packCache.set(id, pack.entries);
-        const { entries: _entries, ...meta } = pack;
-        useDictionaryStore.getState().addDictionary(meta);
-        downloaded++;
-      } catch (error) {
-        failed++;
-        console.warn(`[DictionarySync] Failed to download ${file.name}:`, error);
-      }
+  }
+
+  for (const file of remoteFiles) {
+    const id = file.name.replace(/\.json$/i, "");
+    if (!id || useDictionaryStore.getState().dictionaries.some((item) => item.id === id)) {
+      continue;
+    }
+    try {
+      const bytes = await backend.get(`${REMOTE_DICTIONARY_DIR}/${file.name}`);
+      const pack = parseSyncedDictionaryPack(bytes, id);
+      const localPath = await platform.joinPath(directory, `${id}.json`);
+      await platform.writeFile(localPath, bytes);
+      packCache.set(id, pack.entries);
+      const { entries: _entries, ...meta } = pack;
+      useDictionaryStore.getState().addDictionary(meta);
+      downloaded++;
+    } catch (error) {
+      failed++;
+      console.warn(`[DictionarySync] Failed to download ${file.name}:`, error);
     }
   }
+  clearLookupCache();
   return { uploaded, downloaded, failed };
 }
 
@@ -371,6 +389,7 @@ export async function removeInstalledDictionary(id: string): Promise<void> {
     // The metadata can still be removed if the file is already gone.
   }
   packCache.delete(id);
+  clearLookupCache();
   useDictionaryStore.getState().removeDictionary(id);
 }
 
@@ -406,24 +425,30 @@ function findEntries(entries: DictionaryEntry[], query: string): DictionaryEntry
 export async function lookupDictionary(query: string): Promise<DictionaryLookupResult | null> {
   const normalized = normalizeWord(query);
   if (!normalized) return null;
+  if (lookupCache.has(normalized)) return lookupCache.get(normalized) ?? null;
   const entries = await loadInstalledEntries();
-  if (!entries.length) return null;
+  if (!entries.length) return cacheLookup(normalized, null);
 
   if (normalized.split(/\s+/).length > 1) {
     const direct = findEntries(entries, normalized);
     if (direct) {
-      return { query, matchedWord: direct[0].word, entries: direct };
+      return cacheLookup(normalized, { query, matchedWord: direct[0].word, entries: direct });
     }
     const words = normalized.match(/[a-z][a-z'’-]{1,}|[\u3400-\u9fff]{2,}/g) ?? [];
     for (const word of words) {
       const match = findEntries(entries, word);
-      if (match) return { query, matchedWord: match[0].word, entries: match };
+      if (match) {
+        return cacheLookup(normalized, { query, matchedWord: match[0].word, entries: match });
+      }
     }
-    return null;
+    return cacheLookup(normalized, null);
   }
 
   const match = findEntries(entries, normalized);
-  return match ? { query, matchedWord: match[0].word, entries: match } : null;
+  return cacheLookup(
+    normalized,
+    match ? { query, matchedWord: match[0].word, entries: match } : null,
+  );
 }
 
 function compactGloss(definition: string): string {

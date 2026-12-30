@@ -191,6 +191,7 @@ export class Wenku8Client {
         ]
       : [parsed.href];
     let lastStatus = 0;
+    let blockedByChallenge = false;
     for (const candidate of candidates) {
       let response: Response;
       try {
@@ -205,13 +206,23 @@ export class Wenku8Client {
       }
       lastStatus = response.status;
       if (response.status === 401) throw new OpdsError("credentials");
-      if (response.status === 403) continue;
+      if (response.status === 403) {
+        const challengeHeader = response.headers.get("cf-mitigated") === "challenge";
+        let challengeBody = false;
+        try {
+          const body = await response.text();
+          challengeBody = /Just a moment|challenge-platform|cf-chl/i.test(body);
+        } catch {}
+        blockedByChallenge ||= challengeHeader || challengeBody;
+        continue;
+      }
       if (!response.ok) continue;
       return {
         html: decodeGbk(new Uint8Array(await response.arrayBuffer())),
         url: new URL(response.url || candidate),
       };
     }
+    if (blockedByChallenge) throw new BookSourceError("blocked");
     if (lastStatus === 403) throw new OpdsError("permission");
     throw new OpdsError("http");
   }

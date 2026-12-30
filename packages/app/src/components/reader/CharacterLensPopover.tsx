@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 
 interface CharacterLensPopoverProps {
   profile: CharacterLensProfile;
-  onNavigate: (chapterIndex: number) => void;
+  onNavigate: (chapterIndex: number, cfi?: string) => void;
   onClose: () => void;
 }
 
@@ -55,7 +55,7 @@ export function CharacterLensPopover({
                   key={appearance.chapterIndex}
                   type="button"
                   className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-foreground hover:bg-muted"
-                  onClick={() => onNavigate(appearance.chapterIndex)}
+                  onClick={() => onNavigate(appearance.chapterIndex, appearance.cfi)}
                 >
                   <MapPin className="h-3.5 w-3.5 shrink-0 text-primary" />
                   <span className="truncate">{appearance.chapterTitle}</span>

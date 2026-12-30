@@ -232,6 +232,7 @@
     "vm_model_desc_bgeEn": "고품질 영어 임베딩",
     "vm_model_desc_bgeZh": "고품질 중국어 임베딩",
     "vm_model_desc_e5": "다국어 지원, 전반적으로 좋은 성능",
+    "vm_model_desc_bgeM3": "긴 텍스트와 언어 간 검색에 강한 최신 다국어 모델",
     "vm_lang_en": "영어",
     "vm_lang_zh": "중국어",
     "vm_lang_multi": "100개 이상 언어",

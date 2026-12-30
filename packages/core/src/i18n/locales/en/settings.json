@@ -240,6 +240,7 @@
     "vm_model_desc_bgeEn": "High-quality English embeddings",
     "vm_model_desc_bgeZh": "High-quality Chinese embeddings",
     "vm_model_desc_e5": "Multi-language support, good overall performance",
+    "vm_model_desc_bgeM3": "Latest multilingual model with stronger long-text and cross-language retrieval",
     "vm_lang_en": "English",
     "vm_lang_zh": "Chinese",
     "vm_lang_multi": "100+ languages",

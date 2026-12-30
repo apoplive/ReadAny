@@ -232,6 +232,7 @@
     "vm_model_desc_bgeEn": "高品質な英語埋め込み",
     "vm_model_desc_bgeZh": "高品質な中国語埋め込み",
     "vm_model_desc_e5": "多言語対応、全体的に良いパフォーマンス",
+    "vm_model_desc_bgeM3": "長文と言語横断検索に強い最新の多言語モデル",
     "vm_lang_en": "英語",
     "vm_lang_zh": "中国語",
     "vm_lang_multi": "100以上の言語",

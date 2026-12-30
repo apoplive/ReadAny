@@ -780,6 +780,7 @@ export interface FoliateViewerHandle {
   goToFraction: (fraction: number) => void;
   goToCFI: (cfi: string) => Promise<void>;
   goToIndex: (index: number) => void;
+  goToCharacter: (index: number, names: string[]) => Promise<boolean>;
   highlightCFITemporarily: (cfi: string, duration?: number) => void;
   // biome-ignore lint: foliate-js annotation format
   addAnnotation: (annotation: any, remove?: boolean) => void;
@@ -844,6 +845,16 @@ interface FoliateViewerProps {
   onToggleChat?: () => void;
   onLookupWord?: (word: string) => void;
   onLookupCharacter?: (name: string) => void;
+  onCharacterLensStatus?: (status: CharacterLensAnalysisStatus) => void;
+}
+
+export interface CharacterLensAnalysisStatus {
+  phase: "analyzing" | "complete" | "error";
+  sectionIndex: number;
+  progress: number;
+  characterCount?: number;
+  annotationCount?: number;
+  error?: string;
 }
 
 interface LinkEventDetail {
@@ -882,6 +893,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
       onToggleChat,
       onLookupWord,
       onLookupCharacter,
+      onCharacterLensStatus,
     },
     ref,
   ) {
@@ -898,6 +910,8 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
     onLookupWordRef.current = onLookupWord;
     const onLookupCharacterRef = useRef(onLookupCharacter);
     onLookupCharacterRef.current = onLookupCharacter;
+    const onCharacterLensStatusRef = useRef(onCharacterLensStatus);
+    onCharacterLensStatusRef.current = onCharacterLensStatus;
     const characterAnalysisInFlightRef = useRef(new Set<number>());
     const analyzeCurrentCharacterLensRef = useRef<(() => Promise<void>) | null>(null);
 
@@ -922,20 +936,20 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
     );
 
     const refreshCharacterLensDoc = useCallback(
-      async (doc: Document) => {
+      async (doc: Document): Promise<number> => {
         installCharacterLensClickHandler(doc, (name) => onLookupCharacterRef.current?.(name));
         const { useCharacterLensStore } = await import("@readany/core/stores/character-lens-store");
         const store = useCharacterLensStore.getState();
         if (!store.isEnabledForBook(bookKey)) {
           removeCharacterLensAnnotations(doc);
-          return;
+          return 0;
         }
         const profiles = store.getBookProfiles(bookKey);
         if (!profiles.length) {
           removeCharacterLensAnnotations(doc);
-          return;
+          return 0;
         }
-        injectCharacterLensAnnotations(doc, profiles, 80);
+        return injectCharacterLensAnnotations(doc, profiles, 80);
       },
       [bookKey],
     );
@@ -1783,6 +1797,44 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         goToIndex: (index: number) => {
           viewRef.current?.goTo(index);
         },
+        goToCharacter: async (index: number, names: string[]) => {
+          const view = viewRef.current;
+          const normalizedNames = names.map((name) => name.trim()).filter(Boolean);
+          if (!view || normalizedNames.length === 0) return false;
+          try {
+            await view.goTo(index);
+            const contents = getRendererContents(view);
+            const content =
+              contents.find((item) => item.index === index) ??
+              contents.find((item) => item.doc) ??
+              null;
+            const doc = content?.doc as Document | undefined;
+            if (!doc?.body) return false;
+            const { findCharacterNameMatch } = await import(
+              "@readany/core/services/character-lens-service"
+            );
+            const detection = {
+              name: normalizedNames[0],
+              aliases: normalizedNames.slice(1),
+              identity: "",
+            };
+            const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+            while (walker.nextNode()) {
+              const node = walker.currentNode as Text;
+              const match = findCharacterNameMatch(detection, node.nodeValue || "");
+              if (!match) continue;
+              const range = doc.createRange();
+              range.setStart(node, match.start);
+              range.setEnd(node, match.end);
+              const cfi = view.getCFI(index, range);
+              if (cfi) await view.goTo(cfi);
+              return Boolean(cfi);
+            }
+          } catch (err) {
+            console.warn("[goToCharacter] Failed to locate character:", err);
+          }
+          return false;
+        },
         highlightCFITemporarily: (cfi: string, duration = 1000) => {
           const view = viewRef.current;
           console.log("[highlightCFITemporarily] Called with CFI:", cfi);
@@ -2246,23 +2298,45 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           return;
         }
         if (store.isSectionScanned(bookKey, sectionIndex)) {
-          await refreshCharacterLensDoc(doc);
+          const annotationCount = await refreshCharacterLensDoc(doc);
+          onCharacterLensStatusRef.current?.({
+            phase: "complete",
+            sectionIndex,
+            progress: 100,
+            characterCount: store.getBookProfiles(bookKey).length,
+            annotationCount,
+          });
           return;
         }
         if (characterAnalysisInFlightRef.current.has(sectionIndex)) return;
         characterAnalysisInFlightRef.current.add(sectionIndex);
 
         try {
+          await refreshCharacterLensDoc(doc);
+          onCharacterLensStatusRef.current?.({
+            phase: "analyzing",
+            sectionIndex,
+            progress: 15,
+          });
           const chapterText = (doc.body?.innerText || doc.body?.textContent || "").trim();
           if (chapterText.length < 40) {
             store.markSectionScanned(bookKey, sectionIndex);
+            onCharacterLensStatusRef.current?.({
+              phase: "complete",
+              sectionIndex,
+              progress: 100,
+              characterCount: store.getBookProfiles(bookKey).length,
+              annotationCount: 0,
+            });
             return;
           }
           const { useSettingsStore } = await import("@/stores/settings-store");
           const aiConfig = useSettingsStore.getState().aiConfig;
-          const { analyzeCharactersWithAI, findCharacterAppearances } = await import(
-            "@readany/core/services/character-lens-service"
-          );
+          const {
+            analyzeCharactersWithAI,
+            findCharacterAppearances,
+            findCharacterNameMatch,
+          } = await import("@readany/core/services/character-lens-service");
           const { saveCharacterLensNote: saveCharacterNote } = await import(
             "@readany/core/services/lens-note-service"
           );
@@ -2310,14 +2384,21 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
               title: titleForIndex(index),
             })),
           });
+          onCharacterLensStatusRef.current?.({
+            phase: "analyzing",
+            sectionIndex,
+            progress: 72,
+          });
 
           if (detections.length) {
             const sectionTexts: Array<{ index: number; title: string; text: string }> = [];
+            const sectionDocuments = new Map<number, Document>();
             const sections = bookDoc.sections ?? [];
             for (let index = 0; index <= sectionIndex && index < sections.length; index++) {
               try {
                 const sectionDoc =
                   index === sectionIndex ? doc : await sections[index].createDocument();
+                sectionDocuments.set(index, sectionDoc);
                 sectionTexts.push({
                   index,
                   title: titleForIndex(index),
@@ -2331,7 +2412,35 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
               bookKey,
               detections.map((detection) => ({
                 ...detection,
-                appearances: findCharacterAppearances(detection, sectionTexts, sectionIndex),
+                appearances: findCharacterAppearances(
+                  detection,
+                  sectionTexts,
+                  sectionIndex,
+                ).map((appearance) => {
+                  const sectionDoc = sectionDocuments.get(appearance.chapterIndex);
+                  const view = viewRef.current;
+                  if (!sectionDoc?.body || !view) return appearance;
+                  const walker = sectionDoc.createTreeWalker(
+                    sectionDoc.body,
+                    NodeFilter.SHOW_TEXT,
+                  );
+                  while (walker.nextNode()) {
+                    const node = walker.currentNode as Text;
+                    const match = findCharacterNameMatch(detection, node.nodeValue || "");
+                    if (!match) continue;
+                    try {
+                      const range = sectionDoc.createRange();
+                      range.setStart(node, match.start);
+                      range.setEnd(node, match.end);
+                      const cfi = view.getCFI(appearance.chapterIndex, range);
+                      if (cfi) return { ...appearance, cfi };
+                    } catch {
+                      return appearance;
+                    }
+                    break;
+                  }
+                  return appearance;
+                }),
               })),
             );
             const profiles = store.getBookProfiles(bookKey);
@@ -2352,10 +2461,36 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             const { useAnnotationStore } = await import("@/stores/annotation-store");
             await useAnnotationStore.getState().loadAnnotations(bookKey);
           }
+          onCharacterLensStatusRef.current?.({
+            phase: "analyzing",
+            sectionIndex,
+            progress: 90,
+          });
           store.markSectionScanned(bookKey, sectionIndex);
-          await refreshCharacterLensDoc(doc);
+          const annotationCount = await refreshCharacterLensDoc(doc);
+          const characterCount = store.getBookProfiles(bookKey).length;
+          console.log("[CharacterLens] Analysis complete", {
+            bookKey,
+            sectionIndex,
+            detected: detections.length,
+            characters: characterCount,
+            annotations: annotationCount,
+          });
+          onCharacterLensStatusRef.current?.({
+            phase: "complete",
+            sectionIndex,
+            progress: 100,
+            characterCount,
+            annotationCount,
+          });
         } catch (error) {
           console.warn("[CharacterLens] Analysis failed:", error);
+          onCharacterLensStatusRef.current?.({
+            phase: "error",
+            sectionIndex,
+            progress: 100,
+            error: error instanceof Error ? error.message : "人物分析失败",
+          });
         } finally {
           characterAnalysisInFlightRef.current.delete(sectionIndex);
         }
@@ -2891,13 +3026,20 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           // composedPath() with a realm-independent nodeType check: ev.target
           // can be a Text node, and elements from content iframes fail
           // `instanceof Element` (different realm than the parent window).
-          let pointerUpOnLink = false;
+          let pointerUpOnInteractive = false;
           try {
             const path = ev.composedPath?.() ?? [];
-            pointerUpOnLink = path.some((node) => {
+            pointerUpOnInteractive = path.some((node) => {
               if (!node || (node as Node).nodeType !== 1) return false;
               const el = node as Element;
-              return typeof el.closest === "function" && Boolean(el.closest("a[href]"));
+              return (
+                typeof el.closest === "function" &&
+                Boolean(
+                  el.closest(
+                    "a[href], span.readany-character-lens, ruby.readany-word-lens, [data-character], [data-word]",
+                  ),
+                )
+              );
             });
           } catch {}
           // Capture coordinates immediately (before setTimeout)
@@ -2958,7 +3100,11 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             } else {
               // No previous selection and no new selection
               // This is a simple click - toggle toolbar if there was no selection before
-              if (!hadSelectionOnPointerDown.current && !hasSelectionNow && !pointerUpOnLink) {
+              if (
+                !hadSelectionOnPointerDown.current &&
+                !hasSelectionNow &&
+                !pointerUpOnInteractive
+              ) {
                 // Send message to toggle toolbar
                 console.log("[ReaderTap][iframe:post]", {
                   bookKey,

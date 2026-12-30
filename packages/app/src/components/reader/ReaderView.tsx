@@ -52,8 +52,15 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { BookmarkRibbon } from "./BookmarkRibbon";
 import { CharacterLensPopover } from "./CharacterLensPopover";
+import { CharacterLensStatus } from "./CharacterLensStatus";
 import { DictionaryPopover } from "./DictionaryPopover";
-import type { BookSelection, FoliateViewerHandle, RelocateDetail, TOCItem } from "./FoliateViewer";
+import type {
+  BookSelection,
+  CharacterLensAnalysisStatus,
+  FoliateViewerHandle,
+  RelocateDetail,
+  TOCItem,
+} from "./FoliateViewer";
 import { FoliateViewer } from "./FoliateViewer";
 import { createNavigationQueue, retireSearchGenerator } from "./search-navigation";
 import { FooterBar } from "./FooterBar";
@@ -565,6 +572,8 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   );
   const characterLensEnabled = bookCharacterLensEnabled ?? characterLensGlobalEnabled;
   const characterProfiles = useCharacterLensStore((state) => state.books[bookId]?.profiles);
+  const [characterLensStatus, setCharacterLensStatus] =
+    useState<CharacterLensAnalysisStatus | null>(null);
 
   const isBookmarked = bookmarks.some(
     (b) => b.bookId === bookId && b.cfi === readerTab?.currentCfi,
@@ -1929,6 +1938,20 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   );
 
   useEffect(() => {
+    const closeOnReaderClick = (event: MessageEvent) => {
+      const data = event.data;
+      if (
+        data?.bookKey === bookId &&
+        (data.type === "iframe-single-click" || data.type === "viewer-single-click")
+      ) {
+        setDictionaryLookup(null);
+      }
+    };
+    window.addEventListener("message", closeOnReaderClick);
+    return () => window.removeEventListener("message", closeOnReaderClick);
+  }, [bookId]);
+
+  useEffect(() => {
     if (!foliateReady) return;
     void foliateRef.current?.refreshWordLens();
   }, [foliateReady, dictionaryCount, wordLensEnabled, wordLensLevel]);
@@ -1937,6 +1960,16 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
     if (!foliateReady) return;
     void foliateRef.current?.refreshCharacterLens();
   }, [foliateReady, characterLensEnabled, characterProfiles, currentSectionIndex]);
+
+  useEffect(() => {
+    if (!characterLensEnabled) {
+      setCharacterLensStatus(null);
+      return;
+    }
+    if (characterLensStatus?.phase !== "complete") return;
+    const timer = window.setTimeout(() => setCharacterLensStatus(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [characterLensEnabled, characterLensStatus]);
 
   const handleAskAI = useCallback(() => {
     if (selection?.text) {
@@ -3150,6 +3183,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
                   })
                 }
                 onLookupCharacter={(name) => setSelectedCharacterName(name)}
+                onCharacterLensStatus={setCharacterLensStatus}
               />
             ) : isLoading ? (
               <div className="absolute inset-0 flex items-center justify-center bg-background">
@@ -3159,6 +3193,14 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
                 </div>
               </div>
             ) : null}
+
+            {characterLensEnabled && characterLensStatus && (
+              <CharacterLensStatus
+                status={characterLensStatus}
+                onRetry={() => void foliateRef.current?.refreshCharacterLens()}
+                onClose={() => setCharacterLensStatus(null)}
+              />
+            )}
 
             <StylusAnnotationOverlay
               active={showStylusAnnotation}
@@ -3279,8 +3321,26 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
                     updatedAt: 0,
                   }
                 }
-                onNavigate={(chapterIndex) => {
-                  foliateRef.current?.goToIndex(chapterIndex);
+                onNavigate={async (chapterIndex, cfi) => {
+                  if (cfi) {
+                    navigateToCfi(cfi);
+                  } else {
+                    if (readerTab?.currentCfi) {
+                      pushHistory(tabId, {
+                        cfi: readerTab.currentCfi,
+                        chapterIndex: readerTab.chapterIndex,
+                        chapterTitle: readerTab.chapterTitle,
+                      });
+                    }
+                    const profile = characterProfiles[selectedCharacterName.toLocaleLowerCase()];
+                    const located = profile
+                      ? await foliateRef.current?.goToCharacter(chapterIndex, [
+                          profile.name,
+                          ...profile.aliases,
+                        ])
+                      : false;
+                    if (!located) foliateRef.current?.goToIndex(chapterIndex);
+                  }
                   setSelectedCharacterName(null);
                 }}
                 onClose={() => setSelectedCharacterName(null)}

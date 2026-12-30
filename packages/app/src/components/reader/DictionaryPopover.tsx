@@ -1,6 +1,6 @@
 import type { DictionaryLookupResult } from "@readany/core";
 import { BookOpen, Copy, Loader2, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 interface DictionaryPopoverProps {
@@ -19,6 +19,7 @@ export function DictionaryPopover({
   onClose,
 }: DictionaryPopoverProps) {
   const { t } = useTranslation();
+  const popoverRef = useRef<HTMLDivElement>(null);
   const [copied, setCopied] = useState(false);
   const left = Math.min(Math.max(position.x, 16), Math.max(16, window.innerWidth - 336));
   const top = Math.min(Math.max(position.y, 16), Math.max(16, window.innerHeight - 320));
@@ -27,8 +28,18 @@ export function DictionaryPopover({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
     };
+    const onPointerDown = (event: PointerEvent) => {
+      if (popoverRef.current && !popoverRef.current.contains(event.target as Node)) onClose();
+    };
+    const onWindowBlur = () => onClose();
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("blur", onWindowBlur);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("blur", onWindowBlur);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+    };
   }, [onClose]);
 
   const copyDefinition = async () => {
@@ -41,6 +52,7 @@ export function DictionaryPopover({
 
   return (
     <div
+      ref={popoverRef}
       className="fixed z-50 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-background shadow-xl"
       style={{ left, top }}
     >

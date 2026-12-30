@@ -1097,6 +1097,24 @@ export async function runPerBookSync(
       console.warn("[PerBookSync] Dictionary sync failed (non-fatal):", e);
     }
 
+    // 12. Saved OPDS catalogs
+    progress("同步 OPDS 书库...");
+    try {
+      const { syncOpdsSources } = await import("./opds-source-sync");
+      const opdsResult = await syncOpdsSources(backend, {
+        receiveOnly: receiveOnly || Boolean(options.fileSyncOptions?.disableUploads),
+      });
+      filesUploaded += opdsResult.uploaded;
+      filesDownloaded += opdsResult.downloaded;
+      filesUploadFailed += opdsResult.failed;
+      console.log(
+        `[PerBookSync] OPDS sources: uploaded=${opdsResult.uploaded}, ` +
+          `downloaded=${opdsResult.downloaded}, failed=${opdsResult.failed}`,
+      );
+    } catch (e) {
+      console.warn("[PerBookSync] OPDS source sync failed (non-fatal):", e);
+    }
+
     await setLastSyncTimestamp(Date.now());
 
     onProgress?.({

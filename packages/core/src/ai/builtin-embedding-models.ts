@@ -30,7 +30,6 @@ export const BUILTIN_EMBEDDING_MODELS: BuiltinEmbeddingModel[] = [
     dimension: 384,
     descriptionKey: "settings.vm_model_desc_miniLM",
     languagesKey: "settings.vm_lang_en",
-    recommended: true,
   },
   {
     id: "bge-small-en-v1.5",
@@ -58,5 +57,15 @@ export const BUILTIN_EMBEDDING_MODELS: BuiltinEmbeddingModel[] = [
     dimension: 384,
     descriptionKey: "settings.vm_model_desc_e5",
     languagesKey: "settings.vm_lang_multi",
+  },
+  {
+    id: "bge-m3",
+    hfModelId: "Xenova/bge-m3",
+    name: "BGE M3",
+    size: "~570 MB",
+    dimension: 1024,
+    descriptionKey: "settings.vm_model_desc_bgeM3",
+    languagesKey: "settings.vm_lang_multi",
+    recommended: true,
   },
 ];
