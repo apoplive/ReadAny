@@ -915,7 +915,14 @@ export async function runPerBookSync(
     // 7. Profile files — one uniform single-table file per table
     console.log("[PBT] phase7 profile receiveOnly=", receiveOnly);
     progress(receiveOnly ? "下载标签与分组..." : "同步标签与技能...");
-    const profileTables = ["tags", "book_tags", "book_groups", "skills"];
+    const profileTables = [
+      "book_groups",
+      "tags",
+      "book_tags",
+      "skills",
+      "rss_feeds",
+      "rss_articles",
+    ];
     for (const table of profileTables) {
       const path = `${PROFILE_DIR}/${table}.json`;
       const remote = await backend.getJSON<ProfileSyncFile>(path);

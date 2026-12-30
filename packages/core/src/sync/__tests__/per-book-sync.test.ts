@@ -26,6 +26,37 @@ const TABLE_COLUMNS: Record<string, string[]> = {
   book_tags: ["id", "book_id", "tag_id", "updated_at"],
   book_groups: ["id", "name", "updated_at", "created_at"],
   skills: ["id", "name", "updated_at", "created_at"],
+  rss_feeds: [
+    "id",
+    "title",
+    "url",
+    "site_url",
+    "folder",
+    "group_id",
+    "article_limit",
+    "fetch_full_text",
+    "last_fetched_at",
+    "last_error",
+    "added_at",
+    "updated_at",
+    "deleted_at",
+  ],
+  rss_articles: [
+    "id",
+    "feed_id",
+    "guid",
+    "title",
+    "url",
+    "author",
+    "published_at",
+    "book_id",
+    "status",
+    "error",
+    "content",
+    "added_at",
+    "updated_at",
+    "deleted_at",
+  ],
   reading_sessions: ["id", "book_id", "started_at", "updated_at"],
   sync_tombstones: ["id", "table_name", "deleted_at", "device_id", "book_id"],
 };
@@ -617,5 +648,78 @@ describe("runPerBookSync (per-book cloud engine)", () => {
     expect(result.success).toBe(true);
     expect(db.table("book_groups").get("group-1")).toMatchObject({ name: "Sci-Fi" });
     expect(backend.files.get("/readany/sync/index.json")).toMatchObject({ updatedAt: T2 });
+  });
+
+  it("pulls and pushes RSS feeds and articles through profile sync", async () => {
+    db.insert("book_groups", { id: "rss", name: "RSS 订阅", updated_at: T1 });
+    db.insert("rss_feeds", {
+      id: "feed-local",
+      title: "Local Feed",
+      url: "https://example.com/local.xml",
+      group_id: "rss",
+      added_at: T1,
+      updated_at: T2,
+    });
+
+    const backend = new FakeBackend({
+      "/readany/sync/index.json": { schemaVersion: 2, updatedAt: T3, books: {}, threads: {} },
+      "/readany/sync/profile/book_groups.json": {
+        schemaVersion: 1,
+        rows: [{ id: "rss", name: "RSS 订阅", created_at: T1, updated_at: T3 }],
+        updatedAt: T3,
+      },
+      "/readany/sync/profile/rss_feeds.json": {
+        schemaVersion: 1,
+        rows: [
+          {
+            id: "feed-remote",
+            title: "Remote Feed",
+            url: "https://example.com/remote.xml",
+            group_id: "rss",
+            added_at: T1,
+            updated_at: T3,
+          },
+        ],
+        updatedAt: T3,
+      },
+      "/readany/sync/profile/rss_articles.json": {
+        schemaVersion: 1,
+        rows: [
+          {
+            id: "article-remote",
+            feed_id: "feed-remote",
+            guid: "guid-1",
+            title: "Remote Article",
+            status: "ready",
+            added_at: T1,
+            updated_at: T3,
+          },
+        ],
+        updatedAt: T3,
+      },
+    });
+
+    const result = await runPerBookSync(backend);
+
+    expect(result.success).toBe(true);
+    expect(db.table("rss_feeds").get("feed-remote")).toMatchObject({
+      title: "Remote Feed",
+      group_id: "rss",
+    });
+    expect(db.table("rss_articles").get("article-remote")).toMatchObject({
+      feed_id: "feed-remote",
+      title: "Remote Article",
+    });
+
+    const pushedFeeds = backend.files.get("/readany/sync/profile/rss_feeds.json") as {
+      rows: Array<{ id: string }>;
+    };
+    const pushedArticles = backend.files.get("/readany/sync/profile/rss_articles.json") as {
+      rows: Array<{ id: string }>;
+    };
+    expect(pushedFeeds.rows.map((row) => row.id)).toEqual(
+      expect.arrayContaining(["feed-local", "feed-remote"]),
+    );
+    expect(pushedArticles.rows.map((row) => row.id)).toContain("article-remote");
   });
 });
