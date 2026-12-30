@@ -38,6 +38,7 @@
     "resumeReading": "Resume Reading",
     "settings": "Reading Settings",
     "fontSize": "Font Size",
+    "fontWeight": "Font Weight",
     "lineHeight": "Line Height",
     "fontTheme": "Font Theme",
     "useBookFonts": "Use book fonts",

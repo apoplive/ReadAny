@@ -171,6 +171,40 @@ export async function insertHighlight(highlight: Highlight): Promise<void> {
   );
 }
 
+export async function upsertHighlight(highlight: Highlight): Promise<void> {
+  const database = await getDB();
+  const deviceId = await getDeviceId();
+  const syncVersion = await nextSyncVersion(database, "highlights");
+  const updatedAt = await nextUpdatedAt(database, "highlights", highlight.id);
+  await database.execute(
+    `INSERT INTO highlights (id, book_id, cfi, text, color, note, chapter_title, created_at, updated_at, sync_version, last_modified_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       book_id = excluded.book_id,
+       cfi = excluded.cfi,
+       text = excluded.text,
+       color = excluded.color,
+       note = excluded.note,
+       chapter_title = excluded.chapter_title,
+       updated_at = excluded.updated_at,
+       sync_version = excluded.sync_version,
+       last_modified_by = excluded.last_modified_by`,
+    [
+      highlight.id,
+      highlight.bookId,
+      highlight.cfi,
+      highlight.text,
+      highlight.color,
+      highlight.note || null,
+      highlight.chapterTitle || null,
+      highlight.createdAt,
+      updatedAt,
+      syncVersion,
+      deviceId,
+    ],
+  );
+}
+
 export async function updateHighlight(id: string, updates: Partial<Highlight>): Promise<void> {
   const database = await getDB();
   const sets: string[] = [];

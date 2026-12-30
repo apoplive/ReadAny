@@ -37,6 +37,12 @@ export type { FontState } from "./font-store";
 export { useSettingsStore } from "./settings-store";
 export type { SettingsState } from "./settings-store";
 
+export { useDictionaryStore } from "./dictionary-store";
+export type { DictionaryStoreState } from "./dictionary-store";
+
+export { useCharacterLensStore } from "./character-lens-store";
+export type { CharacterLensStoreState, CharacterLensUpsert } from "./character-lens-store";
+
 export { useVectorModelStore } from "./vector-model-store";
 export type { BuiltinModelStatus, BuiltinModelState, VectorModelState } from "./vector-model-store";
 

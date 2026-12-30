@@ -9,8 +9,10 @@ import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, Text, Toucha
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 import { makeStyles } from "./reader-styles";
-import { useFontStore } from "@readany/core/stores";
+import { useCharacterLensStore, useDictionaryStore, useFontStore } from "@readany/core/stores";
 import { useRubyStore, type RubyMode } from "@readany/core/stores/ruby-store";
+import { getPlatformService, installDictionaryFiles, removeInstalledDictionary } from "@readany/core/services";
+import type { WordLensLevel } from "@readany/core/types";
 import { useCallback, useState } from "react";
 
 interface Props {
@@ -35,6 +37,7 @@ export function ReaderSettingsPanel({ visible, readSettings, bookId, onClose, on
 
   const {
     fontSize: settingFontSize,
+    fontWeight: settingFontWeight = 400,
     lineHeight: settingLineHeight,
     paragraphSpacing: settingParagraphSpacing,
     pageMargin: settingPageMargin,
@@ -86,6 +89,29 @@ export function ReaderSettingsPanel({ visible, readSettings, bookId, onClose, on
                 onPress={() => onUpdateSetting("fontSize", Math.min(64, settingFontSize + 1))}
               >
                 <Text style={s.stepBtnText}>A+</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+          {/* Font Weight */}
+          <View style={s.settingRow}>
+            <Text style={s.settingLabel}>{t("reader.fontWeight", "字重")}</Text>
+            <View style={s.settingControl}>
+              <TouchableOpacity
+                style={s.stepBtn}
+                onPress={() =>
+                  onUpdateSetting("fontWeight", Math.max(300, settingFontWeight - 100))
+                }
+              >
+                <Text style={s.stepBtnText}>-</Text>
+              </TouchableOpacity>
+              <Text style={s.settingValue}>{settingFontWeight}</Text>
+              <TouchableOpacity
+                style={s.stepBtn}
+                onPress={() =>
+                  onUpdateSetting("fontWeight", Math.min(800, settingFontWeight + 100))
+                }
+              >
+                <Text style={s.stepBtnText}>+</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -349,6 +375,16 @@ export function ReaderSettingsPanel({ visible, readSettings, bookId, onClose, on
               onModeChange={onRubyModeChange}
             />
           )}
+          {bookId && (
+            <DictionarySettingsRow
+              bookId={bookId}
+              colors={colors}
+              styles={s}
+            />
+          )}
+          {bookId && (
+            <CharacterLensSettingsRow bookId={bookId} colors={colors} styles={s} />
+          )}
         </ScrollView>
       </View>
     </Modal>
@@ -463,6 +499,216 @@ function RubySettingsRow({
           ))}
         </View>
       )}
+    </View>
+  );
+}
+
+function getDictionaryFileName(uri: string): string {
+  const clean = uri.split(/[?#]/)[0].replace(/\\/g, "/");
+  const name = clean.slice(clean.lastIndexOf("/") + 1);
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
+}
+
+function DictionarySettingsRow({
+  bookId,
+  colors,
+  styles: s,
+}: {
+  bookId: string;
+  colors: ReturnType<typeof useColors>;
+  styles: ReturnType<typeof makeStyles>;
+}) {
+  const { t } = useTranslation();
+  const dictionaries = useDictionaryStore((state) => state.dictionaries);
+  const globalEnabled = useDictionaryStore((state) => state.wordLensEnabled);
+  const level = useDictionaryStore((state) => state.wordLensLevel);
+  const bookEnabled = useDictionaryStore((state) => state.bookWordLensSettings[bookId]);
+  const setBookWordLens = useDictionaryStore((state) => state.setBookWordLens);
+  const setWordLensLevel = useDictionaryStore((state) => state.setWordLensLevel);
+  const [importing, setImporting] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const enabled = bookEnabled ?? globalEnabled;
+
+  const handleImport = useCallback(async () => {
+    setMessage(null);
+    setImporting(true);
+    try {
+      const platform = getPlatformService();
+      const picked = await platform.pickFile({
+        multiple: true,
+        filters: [
+          {
+            name: t("dictionary.fileFilter", "词典文件"),
+            extensions: ["ifo", "idx", "dict", "dz", "syn", "json", "tsv", "txt"],
+          },
+        ],
+      });
+      if (!picked) return;
+      const paths = Array.isArray(picked) ? picked : [picked];
+      const files = await Promise.all(
+        paths.map(async (path) => ({
+          name: getDictionaryFileName(path),
+          data: await platform.readFile(path),
+        })),
+      );
+      const installed = await installDictionaryFiles(files);
+      setMessage(
+        t("dictionary.imported", "已导入 {{count}} 部词典：{{names}}", {
+          count: installed.length,
+          names: installed.map((item) => item.name).join("、"),
+        }),
+      );
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setImporting(false);
+    }
+  }, [t]);
+
+  const handleRemove = useCallback(async (id: string) => {
+    try {
+      await removeInstalledDictionary(id);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error));
+    }
+  }, []);
+
+  const levels: WordLensLevel[] = ["A1", "A2", "B1", "B2", "C1", "C2"];
+
+  return (
+    <View style={[s.settingRow, { flexDirection: "column", alignItems: "stretch", gap: 10 }]}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+        <View style={{ flex: 1 }}>
+          <Text style={s.settingLabel}>{t("dictionary.title", "词典与单词透镜")}</Text>
+          <Text style={[s.settingLabel, { fontSize: 11, opacity: 0.6, marginTop: 2 }]}>
+            {t("dictionary.desc", "在难词上方显示释义，点击可查看完整词典")}
+          </Text>
+        </View>
+        <TouchableOpacity
+          style={[s.settingToggleBtn, s.settingToggleBtnActive]}
+          disabled={importing}
+          onPress={() => void handleImport()}
+        >
+          {importing ? (
+            <ActivityIndicator size="small" color={colors.primaryForeground} />
+          ) : (
+            <Text style={s.settingToggleTextActive}>{t("dictionary.import", "导入")}</Text>
+          )}
+        </TouchableOpacity>
+      </View>
+
+      {dictionaries.map((dictionary) => (
+        <View
+          key={dictionary.id}
+          style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}
+        >
+          <View style={{ flex: 1 }}>
+            <Text style={[s.settingLabel, { fontSize: 13 }]} numberOfLines={1}>
+              {dictionary.name}
+            </Text>
+            <Text style={[s.settingLabel, { fontSize: 10, opacity: 0.55 }]}>
+              {dictionary.entryCount.toLocaleString()} {t("dictionary.entries", "词条")} · {dictionary.format.toUpperCase()}
+            </Text>
+          </View>
+          <TouchableOpacity onPress={() => void handleRemove(dictionary.id)} style={{ padding: 6 }}>
+            <Text style={{ color: colors.destructive, fontSize: 12 }}>{t("common.delete", "删除")}</Text>
+          </TouchableOpacity>
+        </View>
+      ))}
+
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+        <View style={{ flex: 1 }}>
+          <Text style={s.settingLabel}>{t("dictionary.wordLens", "启用单词透镜")}</Text>
+          <Text style={[s.settingLabel, { fontSize: 11, opacity: 0.6 }]}>
+            {t("dictionary.bookToggle", "仅对当前书籍生效")}
+          </Text>
+        </View>
+        <TouchableOpacity
+          disabled={dictionaries.length === 0}
+          style={[s.settingToggleBtn, enabled && s.settingToggleBtnActive, dictionaries.length === 0 && { opacity: 0.4 }]}
+          onPress={() => setBookWordLens(bookId, !enabled)}
+        >
+          <Text style={[s.settingToggleText, enabled && s.settingToggleTextActive]}>
+            {enabled ? t("settings.enabled", "开启") : t("settings.disabled", "关闭")}
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        {levels.map((item) => (
+          <TouchableOpacity
+            key={item}
+            style={[s.viewModeBtn, level === item && s.viewModeBtnActive]}
+            onPress={() => setWordLensLevel(item)}
+          >
+            <Text style={[s.viewModeBtnText, level === item && s.viewModeBtnTextActive]}>{item}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+
+      <Text style={[s.settingLabel, { fontSize: 10, opacity: 0.55 }]}>
+        {t("dictionary.formatsShort", "StarDict（多选同名 ifo / idx / dict 或 dict.dz）、JSON、TSV")}
+      </Text>
+      {message ? (
+        <Text style={[s.settingLabel, { fontSize: 11, opacity: 0.7 }]}>{message}</Text>
+      ) : null}
+    </View>
+  );
+}
+
+function CharacterLensSettingsRow({
+  bookId,
+  colors,
+  styles: s,
+}: {
+  bookId: string;
+  colors: ReturnType<typeof useColors>;
+  styles: ReturnType<typeof makeStyles>;
+}) {
+  const { t } = useTranslation();
+  const globalEnabled = useCharacterLensStore((state) => state.enabled);
+  const bookEnabled = useCharacterLensStore(
+    (state) => state.bookCharacterLensSettings[bookId],
+  );
+  const profileCount = useCharacterLensStore(
+    (state) => Object.keys(state.books[bookId]?.profiles ?? {}).length,
+  );
+  const setBookEnabled = useCharacterLensStore((state) => state.setBookEnabled);
+  const clearBook = useCharacterLensStore((state) => state.clearBook);
+  const enabled = bookEnabled ?? globalEnabled;
+
+  return (
+    <View style={[s.settingRow, { flexDirection: "column", alignItems: "stretch", gap: 8 }]}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+        <View style={{ flex: 1 }}>
+          <Text style={s.settingLabel}>{t("characterLens.title", "人物透镜")}</Text>
+          <Text style={[s.settingLabel, { fontSize: 11, opacity: 0.6, marginTop: 2 }]}>
+            {t("characterLens.descShort", "AI 标记人物姓名，显示身份与此前出现章节")}
+          </Text>
+        </View>
+        <TouchableOpacity
+          style={[s.settingToggleBtn, enabled && s.settingToggleBtnActive]}
+          onPress={() => setBookEnabled(bookId, !enabled)}
+        >
+          <Text style={[s.settingToggleText, enabled && s.settingToggleTextActive]}>
+            {enabled ? t("settings.enabled", "开启") : t("settings.disabled", "关闭")}
+          </Text>
+        </TouchableOpacity>
+      </View>
+      <Text style={[s.settingLabel, { fontSize: 10, opacity: 0.55 }]}>
+        {t("characterLens.aiHint", "分析章节时会调用“设置 → AI”中当前启用的模型与 API。")}
+      </Text>
+      {profileCount > 0 ? (
+        <TouchableOpacity onPress={() => clearBook(bookId)}>
+          <Text style={{ color: colors.mutedForeground, fontSize: 11, textDecorationLine: "underline" }}>
+            {t("characterLens.clearWithCount", "清除人物缓存（{{count}}）", { count: profileCount })}
+          </Text>
+        </TouchableOpacity>
+      ) : null}
     </View>
   );
 }

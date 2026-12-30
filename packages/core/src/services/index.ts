@@ -9,3 +9,46 @@ export type {
   UpdateInfo,
 } from "./platform";
 export { setPlatformService, getPlatformService, waitForPlatformService } from "./platform";
+export {
+  buildBookExternalSearchUrl,
+  fetchBookExternalInfo,
+  parseDoubanSearchHtml,
+  parseGoodreadsSearchJson,
+  parseWereadSearchJson,
+} from "./book-external-info";
+export type {
+  BookExternalInfo,
+  BookExternalRating,
+  BookExternalReview,
+  BookExternalSource,
+  FetchBookExternalInfoOptions,
+} from "./book-external-info";
+export {
+  getLemmaCandidates,
+  getWordLensGlossary,
+  getWordLensMinLength,
+  installDictionaryFiles,
+  lookupDictionary,
+  removeInstalledDictionary,
+  scanWordLensText,
+} from "./dictionary-service";
+export {
+  analyzeCharactersWithAI,
+  characterNameMatchesText,
+  findCharacterAppearances,
+} from "./character-lens-service";
+export type {
+  AnalyzeCharactersInput,
+  CharacterDetection,
+} from "./character-lens-service";
+export {
+  CHARACTER_LENS_NOTE_COLOR,
+  WORD_LENS_NOTE_COLOR,
+  buildCharacterLensHighlight,
+  buildCharacterLensNoteContent,
+  buildWordLensHighlight,
+  buildWordLensNoteContent,
+  saveCharacterLensNote,
+  saveWordLensNote,
+} from "./lens-note-service";
+export type { CharacterLensNoteInput, WordLensNoteInput } from "./lens-note-service";

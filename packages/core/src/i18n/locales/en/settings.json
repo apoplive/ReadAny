@@ -65,6 +65,7 @@
     "reading_desc": "Customize your reading experience",
     "readingNotice": "Font and layout settings only apply to EPUB and other reflowable formats, not PDF.",
     "fontSize": "Font Size: {{size}}px",
+    "fontWeight": "Font Weight: {{weight}}",
     "lineHeight": "Line Height: {{height}}",
     "fontTheme": "Font Theme",
     "useBookFonts": "Use book fonts",

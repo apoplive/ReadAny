@@ -231,6 +231,8 @@ export class View extends HTMLElement {
   #tocProgress;
   #pageProgress;
   #searchResults = new Map();
+  #searchDraw;
+  #searchDrawOptions;
   #searchIndicatorConfig = { type: "outline", options: {} };
   #cursorAutohider = new CursorAutohider(this, () => this.hasAttribute("autohide-cursor"));
   isFixedLayout = false;
@@ -378,8 +380,8 @@ export class View extends HTMLElement {
       const href_ = a.getAttribute("href");
       const href = section?.resolveHref?.(href_) ?? href_;
       if (book?.isExternal?.(href))
-        Promise.resolve(this.#emit("external-link", { a, href }, true))
-          .then((x) => (x ? globalThis.open(href, "_blank") : null))
+        Promise.resolve(this.#emit("external-link", { a, href: href_ }, true))
+          .then((x) => (x ? globalThis.open(href_, "_blank") : null))
           .catch((e) => console.error(e));
       else
         Promise.resolve(this.#emit("link", { a, href }, true))
@@ -403,19 +405,12 @@ export class View extends HTMLElement {
         }
         const range = doc ? anchor(doc) : anchor;
 
-        // 根据指示器类型选择绘制方法
-        let drawMethod;
-        switch (indicatorType) {
-          case "arrow":
-            drawMethod = Overlayer.arrow;
-            break;
-          case "outline":
-          default:
-            drawMethod = Overlayer.outline;
-            break;
-        }
-
-        overlayer.add(value, range, drawMethod, indicatorOptions);
+        // Prefer the new upstream draw callback while retaining the app's indicator API.
+        const drawMethod =
+          this.#searchDraw ??
+          (indicatorType === "arrow" ? Overlayer.arrow : Overlayer.outline);
+        const drawOptions = this.#searchDraw ? this.#searchDrawOptions : indicatorOptions;
+        overlayer.add(value, range, drawMethod, drawOptions);
       }
       return;
     }
@@ -617,6 +612,8 @@ export class View extends HTMLElement {
   }
   async *search(opts) {
     this.clearSearch();
+    this.#searchDraw = opts.draw ?? null;
+    this.#searchDrawOptions = opts.drawOptions;
     const { searchMatcher } = await import("./search.js");
     const { query, index } = opts;
     const matcher = searchMatcher(textWalker, { defaultLocale: this.language, ...opts });

@@ -38,6 +38,7 @@
     "resumeReading": "继续阅读",
     "settings": "阅读设置",
     "fontSize": "字号",
+    "fontWeight": "字重",
     "lineHeight": "行高",
     "fontTheme": "字体主题",
     "useBookFonts": "使用书籍字体",

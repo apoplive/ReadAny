@@ -617,8 +617,8 @@ importers:
         specifier: ^15.9.0
         version: 15.15.0
       pdfjs-dist:
-        specifier: ^4.7.76
-        version: 4.10.38
+        specifier: ^5.5.207
+        version: 5.5.207
       rollup:
         specifier: ^4.22.4
         version: 4.59.0

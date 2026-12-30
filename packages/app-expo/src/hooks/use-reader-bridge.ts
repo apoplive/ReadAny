@@ -48,6 +48,7 @@ export interface VisibleTTSContext {
 
 export interface ReaderInitialSettings {
   fontSize?: number;
+  fontWeight?: number;
   lineHeight?: number;
   paragraphSpacing?: number;
   justifyBodyText?: boolean;
@@ -93,6 +94,8 @@ export interface ReaderBridgeCallbacks {
   onBookmarkSnippet?: (text: string) => void;
   onToggleBookmark?: () => void;
   onBookmarkPull?: (detail: BookmarkPullEvent) => void;
+  onWordLensLookup?: (word: string) => void;
+  onCharacterLensLookup?: (name: string) => void;
 }
 
 export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
@@ -123,6 +126,9 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
     ((paragraphs: Array<{ id: string; text: string; tagName: string }>) => void) | null
   >(null);
   const pendingChapterTranslationInjectionResolveRef = useRef(new Map<string, () => void>());
+  const pendingSectionTextsResolveRef = useRef(
+    new Map<string, (sections: Array<{ index: number; title: string; text: string }>) => void>(),
+  );
 
   // ─── Send commands to WebView ───
 
@@ -279,6 +285,7 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
   const applySettings = useCallback(
     (settings: {
       fontSize?: number;
+      fontWeight?: number;
       lineHeight?: number;
       paragraphSpacing?: number;
       justifyBodyText?: boolean;
@@ -711,6 +718,74 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
     `);
   }, []);
 
+  const setWordLensGlossary = useCallback(
+    (glossary: Record<string, string>, level: string) => {
+      const glossaryJson = JSON.stringify(glossary);
+      webViewRef.current?.injectJavaScript(`
+        (function() {
+          try {
+            if (window.setWordLensGlossary) {
+              window.setWordLensGlossary(${JSON.stringify(glossaryJson)}, ${JSON.stringify(level)});
+            }
+          } catch(e) { console.error('[WebView] setWordLensGlossary error:', e); }
+        })();
+        true;
+      `);
+    },
+    [],
+  );
+
+  const removeWordLens = useCallback(() => {
+    webViewRef.current?.injectJavaScript(`
+      (function() {
+        try {
+          if (window.removeWordLens) window.removeWordLens();
+        } catch(e) { console.error('[WebView] removeWordLens error:', e); }
+      })();
+      true;
+    `);
+  }, []);
+
+  const setCharacterLensProfiles = useCallback(
+    (profiles: Array<{ name: string; aliases: string[]; identity: string }>) => {
+      const profilesJson = JSON.stringify(profiles);
+      webViewRef.current?.injectJavaScript(`
+        (function() {
+          try {
+            if (window.setCharacterLensProfiles) {
+              window.setCharacterLensProfiles(${JSON.stringify(profilesJson)});
+            }
+          } catch(e) { console.error('[WebView] setCharacterLensProfiles error:', e); }
+        })();
+        true;
+      `);
+    },
+    [],
+  );
+
+  const removeCharacterLens = useCallback(() => {
+    webViewRef.current?.injectJavaScript(`
+      (function() {
+        try {
+          if (window.removeCharacterLens) window.removeCharacterLens();
+        } catch(e) { console.error('[WebView] removeCharacterLens error:', e); }
+      })();
+      true;
+    `);
+  }, []);
+
+  const getSectionTexts = useCallback(
+    (maxIndex: number) =>
+      new Promise<Array<{ index: number; title: string; text: string }>>((resolve) => {
+        const requestId = createRequestId("sections");
+        pendingSectionTextsResolveRef.current.set(requestId, resolve);
+        inject(
+          `window.doGetSectionTexts && window.doGetSectionTexts(${Number(maxIndex)}, ${JSON.stringify(requestId)})`,
+        );
+      }),
+    [createRequestId, inject],
+  );
+
   // ─── Handle messages from WebView ───
 
   const handleMessage = useCallback((event: { nativeEvent: { data: string } }) => {
@@ -799,6 +874,22 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
             armed: !!msg.armed,
             active: !!msg.active,
           });
+          break;
+        case "wordLensLookup":
+          if (msg.word) cb.onWordLensLookup?.(String(msg.word));
+          break;
+        case "characterLensLookup":
+          if (msg.name) cb.onCharacterLensLookup?.(String(msg.name));
+          break;
+        case "sectionTexts":
+          {
+            const requestId = typeof msg.requestId === "string" ? msg.requestId : "";
+            const resolve = pendingSectionTextsResolveRef.current.get(requestId);
+            if (resolve) {
+              pendingSectionTextsResolveRef.current.delete(requestId);
+              resolve(Array.isArray(msg.sections) ? msg.sections : []);
+            }
+          }
           break;
         case "visibleText":
           console.log(
@@ -984,6 +1075,11 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
       setRubyDicts,
       injectRuby,
       removeRuby,
+      setWordLensGlossary,
+      removeWordLens,
+      setCharacterLensProfiles,
+      removeCharacterLens,
+      getSectionTexts,
     }),
     [
       handleMessage,
@@ -1020,6 +1116,11 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
       setRubyDicts,
       injectRuby,
       removeRuby,
+      setWordLensGlossary,
+      removeWordLens,
+      setCharacterLensProfiles,
+      removeCharacterLens,
+      getSectionTexts,
     ],
   );
 }

@@ -17,6 +17,7 @@
     "./utils": "./src/utils/index.ts",
     "./utils/*": "./src/utils/*.ts",
     "./services": "./src/services/index.ts",
+    "./services/*": "./src/services/*.ts",
     "./ai": "./src/ai/index.ts",
     "./ai/*": "./src/ai/*.ts",
     "./ai/agents/*": "./src/ai/agents/*.ts",
@@ -60,7 +61,9 @@
     "./import/calibre-web-client": "./src/import/calibre-web-client.ts",
     "./import/opds-client": "./src/import/opds-client.ts",
     "./import/light-novel-source": "./src/import/light-novel-source.ts",
-    "./import/book-source": "./src/import/book-source.ts"
+    "./import/book-source": "./src/import/book-source.ts",
+    "./import/stardict": "./src/import/stardict.ts",
+    "./services/dictionary-service": "./src/services/dictionary-service.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.712.0",

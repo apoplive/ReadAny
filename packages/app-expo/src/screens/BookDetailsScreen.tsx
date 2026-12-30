@@ -23,7 +23,12 @@ import {
 } from "@/styles/theme";
 import { Picker } from "@react-native-picker/picker";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
-import { getPlatformService } from "@readany/core/services";
+import {
+  buildBookExternalSearchUrl,
+  fetchBookExternalInfo,
+  getPlatformService,
+} from "@readany/core/services";
+import type { BookExternalInfo, BookExternalRating } from "@readany/core/services";
 import type { Book, BookReview } from "@readany/core/types";
 import {
   type BookMetadataFormValues,
@@ -37,13 +42,15 @@ import {
 } from "@readany/core/utils";
 import * as ImagePicker from "expo-image-picker";
 import type { TFunction } from "i18next";
-import { Star } from "lucide-react-native";
+import { ExternalLink, Star } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Alert,
+  ActivityIndicator,
   Image,
   type KeyboardTypeOptions,
+  Linking,
   Modal,
   Platform,
   Pressable,
@@ -293,6 +300,9 @@ export function BookDetailsScreen({ route }: Props) {
   const [textEditorTarget, setTextEditorTarget] = useState<TextEditorTarget | null>(null);
   const [optionPickerTarget, setOptionPickerTarget] = useState<OptionPickerTarget | null>(null);
   const [datePickerOpen, setDatePickerOpen] = useState(false);
+  const [externalInfo, setExternalInfo] = useState<BookExternalInfo | null>(null);
+  const [externalLoading, setExternalLoading] = useState(false);
+  const [externalError, setExternalError] = useState<string | null>(null);
   const hydratedBookIdRef = useRef<string | null>(null);
   const autoFilledBookIdRef = useRef<string | null>(null);
   const latestValuesRef = useRef<BookMetadataFormValues | null>(null);
@@ -311,6 +321,29 @@ export function BookDetailsScreen({ route }: Props) {
   useEffect(() => {
     latestValuesRef.current = values;
   }, [values]);
+
+  useEffect(() => {
+    if (!book) return;
+    let cancelled = false;
+    setExternalInfo(null);
+    setExternalError(null);
+    setExternalLoading(true);
+    void fetchBookExternalInfo(book)
+      .then((info) => {
+        if (!cancelled) setExternalInfo(info);
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setExternalError(error instanceof Error ? error.message : String(error));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setExternalLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [book?.id]);
 
   useEffect(() => {
     if (!book || !values) return;
@@ -445,6 +478,19 @@ export function BookDetailsScreen({ route }: Props) {
     },
     [addReview, setField, textEditorTarget, updateReview],
   );
+
+  const handleRefreshExternalInfo = useCallback(async () => {
+    if (!book || externalLoading) return;
+    setExternalLoading(true);
+    setExternalError(null);
+    try {
+      setExternalInfo(await fetchBookExternalInfo(book, { forceRefresh: true }));
+    } catch (error) {
+      setExternalError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setExternalLoading(false);
+    }
+  }, [book, externalLoading]);
 
   const handleChangeCover = useCallback(async () => {
     if (!book || !values) return;
@@ -746,6 +792,17 @@ export function BookDetailsScreen({ route }: Props) {
                 }
                 styles={styles}
               />
+              <ExternalBookInfoSection
+                info={externalInfo}
+                loading={externalLoading}
+                error={externalError}
+                locale={i18n.language}
+                title={values.title}
+                author={values.author}
+                colors={colors}
+                styles={styles}
+                onRefresh={() => void handleRefreshExternalInfo()}
+              />
             </View>
           ) : (
             <ReviewsField
@@ -815,6 +872,200 @@ export function BookDetailsScreen({ route }: Props) {
         }}
       />
     </SafeAreaView>
+  );
+}
+
+const EXTERNAL_SOURCE_NAMES: Record<BookExternalRating["source"], string> = {
+  douban: "豆瓣",
+  goodreads: "Goodreads",
+  weread: "微信读书",
+};
+
+function ExternalBookInfoSection({
+  info,
+  loading,
+  error,
+  locale,
+  title,
+  author,
+  colors,
+  styles,
+  onRefresh,
+}: {
+  info: BookExternalInfo | null;
+  loading: boolean;
+  error: string | null;
+  locale: string;
+  title: string;
+  author: string;
+  colors: ThemeColors;
+  styles: ReturnType<typeof makeStyles>;
+  onRefresh: () => void;
+}) {
+  const { t } = useTranslation();
+  const hasContent = Boolean(info?.authorBio || info?.ratings.length);
+
+  return (
+    <View style={styles.externalCard}>
+      <View style={styles.externalHeader}>
+        <View style={styles.externalHeaderCopy}>
+          <Text style={styles.externalTitle}>
+            {t("library.detailsExternalInfo", "外部评分与书评")}
+          </Text>
+          <Text style={styles.externalSubtitle}>
+            {t("library.detailsExternalInfoDesc", "来自豆瓣、Goodreads 和微信读书的公开信息")}
+          </Text>
+        </View>
+        <TouchableOpacity
+          style={styles.externalRefresh}
+          activeOpacity={0.78}
+          disabled={loading}
+          onPress={onRefresh}
+          accessibilityRole="button"
+        >
+          {loading ? (
+            <ActivityIndicator size="small" color={colors.mutedForeground} />
+          ) : (
+            <Text style={styles.externalRefreshText}>
+              {t("library.detailsExternalRefresh", "刷新")}
+            </Text>
+          )}
+        </TouchableOpacity>
+      </View>
+
+      <View style={styles.externalJumpRow}>
+        {(["douban", "goodreads", "weread"] as const).map((source) => {
+          const matchedUrl = info?.ratings.find((rating) => rating.source === source)?.url;
+          const url = matchedUrl ?? buildBookExternalSearchUrl(source, title, author);
+
+          return (
+            <TouchableOpacity
+              key={source}
+              style={styles.externalJumpButton}
+              activeOpacity={0.78}
+              accessibilityRole="link"
+              onPress={() => void Linking.openURL(url)}
+            >
+              <Text style={styles.externalJumpText}>{EXTERNAL_SOURCE_NAMES[source]}</Text>
+              <ExternalLink size={12} color={colors.primary} />
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+
+      {error && !info ? (
+        <Text style={styles.externalError}>
+          {t("library.detailsExternalLoadFailed", "暂时无法获取外部评分和书评")}
+        </Text>
+      ) : null}
+
+      {info?.authorBio ? (
+        <View style={styles.externalBio}>
+          <Text style={styles.externalSectionLabel}>
+            {t("library.detailsAuthorBio", "作者简介")}
+          </Text>
+          <Text style={styles.externalBioText}>{info.authorBio}</Text>
+        </View>
+      ) : null}
+
+      {info?.ratings.map((rating) => (
+        <ExternalRatingCard
+          key={rating.source}
+          rating={rating}
+          locale={locale}
+          colors={colors}
+          styles={styles}
+        />
+      ))}
+
+      {loading && !hasContent ? (
+        <View style={styles.externalLoadingRow}>
+          <ActivityIndicator size="small" color={colors.mutedForeground} />
+          <Text style={styles.externalMuted}>
+            {t("library.detailsExternalLoading", "正在获取外部评分与书评…")}
+          </Text>
+        </View>
+      ) : null}
+
+      {!loading && !error && !hasContent ? (
+        <Text style={styles.externalMuted}>
+          {t("library.detailsExternalEmpty", "暂未找到可用的公开评分、书评或作者简介")}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+function ExternalRatingCard({
+  rating,
+  locale,
+  colors,
+  styles,
+}: {
+  rating: BookExternalRating;
+  locale: string;
+  colors: ThemeColors;
+  styles: ReturnType<typeof makeStyles>;
+}) {
+  const { t } = useTranslation();
+  const score = Number.isFinite(rating.score) ? rating.score.toFixed(1) : "—";
+
+  return (
+    <View style={styles.externalSourceCard}>
+      <View style={styles.externalSourceHeader}>
+        <View style={styles.externalSourceTitleWrap}>
+          <Text style={styles.externalSourceName}>{EXTERNAL_SOURCE_NAMES[rating.source]}</Text>
+          {rating.label ? <Text style={styles.externalMuted}>{rating.label}</Text> : null}
+        </View>
+        <Text style={styles.externalScore}>
+          {score}
+          <Text style={styles.externalScoreMax}>/{rating.maxScore}</Text>
+        </Text>
+      </View>
+
+      <View style={styles.externalMetaRow}>
+        {rating.count !== undefined ? (
+          <Text style={styles.externalMuted}>
+            {t("library.detailsExternalRatingCount", "{{count}} 人评分", {
+              count: rating.count,
+            })}
+          </Text>
+        ) : null}
+        {rating.url ? (
+          <TouchableOpacity
+            style={styles.externalLink}
+            activeOpacity={0.78}
+            onPress={() => void Linking.openURL(rating.url as string)}
+          >
+            <Text style={styles.externalLinkText}>
+              {t("library.detailsExternalOpenSource", "查看来源")}
+            </Text>
+            <ExternalLink size={12} color={colors.primary} />
+          </TouchableOpacity>
+        ) : null}
+      </View>
+
+      {rating.reviews.length > 0 ? (
+        <View style={styles.externalReviews}>
+          {rating.reviews.map((review) => (
+            <View key={review.id} style={styles.externalReview}>
+              <Text style={styles.externalReviewText}>“{review.content}”</Text>
+              {review.author || review.createdAt ? (
+                <Text style={styles.externalReviewMeta}>
+                  {[review.author, formatReviewDate(review.createdAt, locale)]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </Text>
+              ) : null}
+            </View>
+          ))}
+        </View>
+      ) : (
+        <Text style={styles.externalMuted}>
+          {t("library.detailsExternalNoReviews", "该来源暂未提供公开书评摘录")}
+        </Text>
+      )}
+    </View>
   );
 }
 
@@ -2078,6 +2329,177 @@ const makeStyles = (colors: ThemeColors) =>
     },
     monospaceValue: {
       fontVariant: ["tabular-nums"],
+    },
+    externalCard: {
+      gap: spacing.sm,
+      padding: spacing.md,
+      borderRadius: radius.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: withOpacity(colors.border, 0.88),
+      backgroundColor: withOpacity(colors.card, 0.56),
+    },
+    externalHeader: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+      justifyContent: "space-between",
+      gap: spacing.md,
+    },
+    externalHeaderCopy: {
+      flex: 1,
+      minWidth: 0,
+      gap: 3,
+    },
+    externalTitle: {
+      color: colors.foreground,
+      fontSize: fontSize.sm,
+      fontWeight: fontWeight.semibold,
+    },
+    externalSubtitle: {
+      color: colors.mutedForeground,
+      fontSize: 11,
+      lineHeight: 16,
+    },
+    externalRefresh: {
+      minHeight: 30,
+      minWidth: 48,
+      alignItems: "center",
+      justifyContent: "center",
+      paddingHorizontal: spacing.sm,
+      borderRadius: radius.sm,
+      backgroundColor: withOpacity(colors.background, 0.72),
+    },
+    externalRefreshText: {
+      color: colors.mutedForeground,
+      fontSize: 11,
+      fontWeight: fontWeight.medium,
+    },
+    externalJumpRow: {
+      flexDirection: "row",
+      flexWrap: "wrap",
+      gap: spacing.sm,
+    },
+    externalJumpButton: {
+      minHeight: 32,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 4,
+      paddingHorizontal: spacing.sm,
+      borderRadius: radius.sm,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: withOpacity(colors.border, 0.78),
+      backgroundColor: withOpacity(colors.background, 0.72),
+    },
+    externalJumpText: {
+      color: colors.primary,
+      fontSize: 11,
+      fontWeight: fontWeight.medium,
+    },
+    externalError: {
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.sm,
+      borderRadius: radius.sm,
+      backgroundColor: withOpacity(colors.destructive, 0.1),
+      color: colors.destructive,
+      fontSize: 11,
+      lineHeight: 16,
+    },
+    externalBio: {
+      gap: 6,
+      padding: spacing.md,
+      borderRadius: radius.sm,
+      backgroundColor: withOpacity(colors.background, 0.68),
+    },
+    externalSectionLabel: {
+      color: colors.foreground,
+      fontSize: 11,
+      fontWeight: fontWeight.semibold,
+    },
+    externalBioText: {
+      color: colors.mutedForeground,
+      fontSize: 12,
+      lineHeight: 19,
+    },
+    externalSourceCard: {
+      gap: spacing.sm,
+      padding: spacing.md,
+      borderRadius: radius.sm,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: withOpacity(colors.border, 0.78),
+      backgroundColor: withOpacity(colors.background, 0.68),
+    },
+    externalSourceHeader: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: spacing.sm,
+    },
+    externalSourceTitleWrap: {
+      flex: 1,
+      minWidth: 0,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: spacing.sm,
+    },
+    externalSourceName: {
+      color: colors.primary,
+      fontSize: 12,
+      fontWeight: fontWeight.semibold,
+    },
+    externalScore: {
+      color: colors.foreground,
+      fontSize: 18,
+      fontWeight: fontWeight.bold,
+      fontVariant: ["tabular-nums"],
+    },
+    externalScoreMax: {
+      color: colors.mutedForeground,
+      fontSize: 11,
+      fontWeight: fontWeight.medium,
+    },
+    externalMetaRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      flexWrap: "wrap",
+      gap: spacing.md,
+    },
+    externalLink: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 4,
+    },
+    externalLinkText: {
+      color: colors.primary,
+      fontSize: 11,
+      fontWeight: fontWeight.medium,
+    },
+    externalReviews: {
+      gap: spacing.sm,
+      paddingTop: spacing.sm,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: withOpacity(colors.border, 0.72),
+    },
+    externalReview: {
+      gap: 3,
+    },
+    externalReviewText: {
+      color: colors.foreground,
+      fontSize: 12,
+      lineHeight: 18,
+    },
+    externalReviewMeta: {
+      color: colors.mutedForeground,
+      fontSize: 10,
+    },
+    externalLoadingRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: spacing.sm,
+      paddingVertical: spacing.xs,
+    },
+    externalMuted: {
+      color: colors.mutedForeground,
+      fontSize: 11,
+      lineHeight: 16,
     },
     reviewsList: {
       gap: spacing.sm,

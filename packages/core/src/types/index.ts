@@ -3,7 +3,9 @@
  */
 export * from "./annotation";
 export * from "./book";
+export * from "./character-lens";
 export * from "./chat";
+export * from "./dictionary";
 export * from "./font";
 export * from "./rss";
 // message.ts has StreamEvent/StreamEventType that conflict with chat.ts

@@ -19,6 +19,7 @@ const {
   getHighlights,
   getAllHighlights,
   insertHighlight,
+  upsertHighlight,
   updateHighlight,
   deleteHighlight,
   getHighlightStats,
@@ -138,6 +139,20 @@ describe("highlight-queries", () => {
       expect(params[0]).toBe("hl-1");
       expect(params[1]).toBe("book-1");
       expect(params[4]).toBe("yellow");
+    });
+  });
+
+  describe("upsertHighlight", () => {
+    it("writes sync metadata and updates on conflict", async () => {
+      mockExecute.mockResolvedValue(undefined);
+
+      await upsertHighlight({ ...sampleHighlight, cfi: "" });
+
+      const [sql, params] = mockExecute.mock.calls[0];
+      expect(sql).toContain("ON CONFLICT(id) DO UPDATE");
+      expect(sql).toContain("note = excluded.note");
+      expect(params).toContain("");
+      expect(params).toContain("device-1");
     });
   });
 

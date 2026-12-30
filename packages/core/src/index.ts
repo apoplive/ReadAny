@@ -25,7 +25,47 @@ export type {
   WebSocketOptions,
   UpdateInfo,
 } from "./services";
+export {
+  analyzeCharactersWithAI,
+  characterNameMatchesText,
+  findCharacterAppearances,
+} from "./services";
+export type { AnalyzeCharactersInput, CharacterDetection } from "./services";
 export { setPlatformService, getPlatformService } from "./services";
+export {
+  buildBookExternalSearchUrl,
+  fetchBookExternalInfo,
+  parseDoubanSearchHtml,
+  parseGoodreadsSearchJson,
+  parseWereadSearchJson,
+} from "./services";
+export type {
+  BookExternalInfo,
+  BookExternalRating,
+  BookExternalReview,
+  BookExternalSource,
+  FetchBookExternalInfoOptions,
+} from "./services";
+export {
+  CHARACTER_LENS_NOTE_COLOR,
+  WORD_LENS_NOTE_COLOR,
+  buildCharacterLensHighlight,
+  buildCharacterLensNoteContent,
+  buildWordLensHighlight,
+  buildWordLensNoteContent,
+  saveCharacterLensNote,
+  saveWordLensNote,
+} from "./services";
+export type { CharacterLensNoteInput, WordLensNoteInput } from "./services";
+export {
+  getLemmaCandidates,
+  getWordLensGlossary,
+  getWordLensMinLength,
+  installDictionaryFiles,
+  lookupDictionary,
+  removeInstalledDictionary,
+  scanWordLensText,
+} from "./services";
 
 // i18n
 export { default as i18n, initI18nLanguage, changeAndPersistLanguage } from "./i18n";

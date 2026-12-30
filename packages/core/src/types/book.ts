@@ -78,6 +78,7 @@ export interface FontTheme {
 
 export interface ViewSettings {
   fontSize: number; // 12-64
+  fontWeight?: number; // 300-800
   lineHeight: number; // 1.2-2.5
   fontTheme: string; // FontTheme id
   customFontFamily?: string; // custom font family (overrides fontTheme)

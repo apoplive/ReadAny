@@ -36,8 +36,10 @@ import { useReaderStore } from "@/stores/reader-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import { useTTSStore } from "@/stores/tts-store";
 import { useChapterTranslation } from "@readany/core/hooks";
-import { getPlatformService } from "@readany/core/services";
+import { getPlatformService, lookupDictionary, saveWordLensNote } from "@readany/core/services";
 import { getCSSFontFace, useFontStore, useReadingSessionStore } from "@readany/core/stores";
+import { useDictionaryStore } from "@readany/core/stores/dictionary-store";
+import { useCharacterLensStore } from "@readany/core/stores/character-lens-store";
 import { useRubyStore } from "@readany/core/stores/ruby-store";
 import { createStylusAnnotation } from "@readany/core/reader";
 import { splitNarrationText } from "@readany/core/tts";
@@ -49,6 +51,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { BookmarkRibbon } from "./BookmarkRibbon";
+import { CharacterLensPopover } from "./CharacterLensPopover";
+import { DictionaryPopover } from "./DictionaryPopover";
 import type { BookSelection, FoliateViewerHandle, RelocateDetail, TOCItem } from "./FoliateViewer";
 import { FoliateViewer } from "./FoliateViewer";
 import { createNavigationQueue, retireSearchGenerator } from "./search-navigation";
@@ -550,6 +554,17 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   const bookmarks = useAnnotationStore((s) => s.bookmarks);
   const addHighlight = useAnnotationStore((s) => s.addHighlight);
   const loadAnnotations = useAnnotationStore((s) => s.loadAnnotations);
+  const dictionaryCount = useDictionaryStore((s) => s.dictionaries.length);
+  const wordLensGlobalEnabled = useDictionaryStore((s) => s.wordLensEnabled);
+  const wordLensLevel = useDictionaryStore((s) => s.wordLensLevel);
+  const bookWordLensEnabled = useDictionaryStore((s) => s.bookWordLensSettings[bookId]);
+  const wordLensEnabled = bookWordLensEnabled ?? wordLensGlobalEnabled;
+  const characterLensGlobalEnabled = useCharacterLensStore((state) => state.enabled);
+  const bookCharacterLensEnabled = useCharacterLensStore(
+    (state) => state.bookCharacterLensSettings[bookId],
+  );
+  const characterLensEnabled = bookCharacterLensEnabled ?? characterLensGlobalEnabled;
+  const characterProfiles = useCharacterLensStore((state) => state.books[bookId]?.profiles);
 
   const isBookmarked = bookmarks.some(
     (b) => b.bookId === bookId && b.cfi === readerTab?.currentCfi,
@@ -560,6 +575,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
 
   // Ref to FoliateViewer imperative handle
   const foliateRef = useRef<FoliateViewerHandle>(null);
+  const characterLensWasEnabledRef = useRef(false);
 
   // Current section index for chapter translation
   const [currentSectionIndex, setCurrentSectionIndex] = useState(0);
@@ -813,6 +829,13 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   const [showTranslation, setShowTranslation] = useState(false);
   const [translationText, setTranslationText] = useState("");
   const [translationPos, setTranslationPos] = useState({ x: 0, y: 0 });
+  const [dictionaryLookup, setDictionaryLookup] = useState<{
+    query: string;
+    position: { x: number; y: number };
+    result: Awaited<ReturnType<typeof lookupDictionary>>;
+    loading: boolean;
+  } | null>(null);
+  const [selectedCharacterName, setSelectedCharacterName] = useState<string | null>(null);
   const [searchResults, setSearchResults] = useState<number>(0);
   const [searchIndex, setSearchIndex] = useState<number>(0);
   const searchStartCfiRef = useRef<string | null>(null);
@@ -1875,6 +1898,51 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
     }
     setSelection(null);
   }, [selection, selectionPos]);
+
+  const handleDictionaryLookup = useCallback(
+    async (text: string, position: { x: number; y: number }) => {
+      const query = text.trim();
+      if (!query) return;
+      setSelection(null);
+      setDictionaryLookup({ query, position, result: null, loading: true });
+      try {
+        const result = await lookupDictionary(query);
+        if (result?.entries.length) {
+          await saveWordLensNote({
+            bookId,
+            word: result.matchedWord || query,
+            entries: result.entries,
+            chapterTitle: currentChapterTitleRef.current || readerTab?.chapterTitle,
+          });
+          await loadAnnotations(bookId);
+        }
+        setDictionaryLookup((current) =>
+          current?.query === query ? { ...current, result, loading: false } : current,
+        );
+      } catch (error) {
+        console.error("[Dictionary] Lookup failed:", error);
+        setDictionaryLookup((current) =>
+          current?.query === query ? { ...current, result: null, loading: false } : current,
+        );
+      }
+    },
+    [bookId, loadAnnotations, readerTab?.chapterTitle],
+  );
+
+  useEffect(() => {
+    if (!foliateReady) return;
+    void foliateRef.current?.refreshWordLens();
+  }, [foliateReady, dictionaryCount, wordLensEnabled, wordLensLevel]);
+
+  useEffect(() => {
+    if (!foliateReady) return;
+    void foliateRef.current?.refreshCharacterLens();
+    const wasEnabled = characterLensWasEnabledRef.current;
+    characterLensWasEnabledRef.current = characterLensEnabled;
+    if (characterLensEnabled && !wasEnabled) {
+      foliateRef.current?.goToIndex(currentSectionIndex);
+    }
+  }, [foliateReady, characterLensEnabled, characterProfiles, currentSectionIndex]);
 
   const handleAskAI = useCallback(() => {
     if (selection?.text) {
@@ -3081,6 +3149,13 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
                 onToggleSearch={handleToggleSearch}
                 onToggleToc={handleToggleToc}
                 onToggleChat={handleToggleChat}
+                onLookupWord={(word) =>
+                  void handleDictionaryLookup(word, {
+                    x: window.innerWidth / 2 - 160,
+                    y: Math.max(80, window.innerHeight * 0.18),
+                  })
+                }
+                onLookupCharacter={(name) => setSelectedCharacterName(name)}
               />
             ) : isLoading ? (
               <div className="absolute inset-0 flex items-center justify-center bg-background">
@@ -3168,6 +3243,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
                 onHighlight={handleHighlight}
                 onRemoveHighlight={handleRemoveHighlight}
                 onNote={handleNote}
+                onLookup={() => void handleDictionaryLookup(selection.text, selectionPos)}
                 onCopy={handleCopy}
                 onTranslate={handleTranslate}
                 onAskAI={handleAskAI}
@@ -3185,6 +3261,35 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
                   setShowTranslation(false);
                   setTranslationText("");
                 }}
+              />
+            )}
+
+            {dictionaryLookup && (
+              <DictionaryPopover
+                query={dictionaryLookup.query}
+                result={dictionaryLookup.result}
+                loading={dictionaryLookup.loading}
+                position={dictionaryLookup.position}
+                onClose={() => setDictionaryLookup(null)}
+              />
+            )}
+
+            {selectedCharacterName && characterProfiles && (
+              <CharacterLensPopover
+                profile={
+                  characterProfiles[selectedCharacterName.toLocaleLowerCase()] ?? {
+                    name: selectedCharacterName,
+                    aliases: [],
+                    identity: "",
+                    appearances: [],
+                    updatedAt: 0,
+                  }
+                }
+                onNavigate={(chapterIndex) => {
+                  foliateRef.current?.goToIndex(chapterIndex);
+                  setSelectedCharacterName(null);
+                }}
+                onClose={() => setSelectedCharacterName(null)}
               />
             )}
           </div>

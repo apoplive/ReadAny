@@ -17,6 +17,8 @@ import { type RubyMode, useRubyStore } from "@readany/core/stores/ruby-store";
 import { Download, Loader2, Trash2 } from "lucide-react";
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { DictionarySettingsSection } from "./DictionarySettings";
+import { CharacterLensSettingsSection } from "./CharacterLensSettings";
 
 export function ReadSettingsPanel() {
   const { t } = useTranslation();
@@ -128,6 +130,25 @@ export function ReadSettingsPanel() {
             />
           </div>
 
+          {/* Font Weight */}
+          <div>
+            <div className="mb-3 flex items-center justify-between">
+              <span className="text-sm text-foreground">
+                {t("settings.fontWeight", { weight: readSettings.fontWeight ?? 400 })}
+              </span>
+              <span className="rounded bg-background px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                {readSettings.fontWeight ?? 400}
+              </span>
+            </div>
+            <Slider
+              min={300}
+              max={800}
+              step={100}
+              value={[readSettings.fontWeight ?? 400]}
+              onValueChange={([v]) => updateReadSettings({ fontWeight: v })}
+            />
+          </div>
+
           {/* Line Height */}
           <div>
             <div className="mb-3 flex items-center justify-between">
@@ -168,6 +189,10 @@ export function ReadSettingsPanel() {
 
       {/* Ruby Annotation */}
       <RubySettingsSection />
+
+      <DictionarySettingsSection />
+
+      <CharacterLensSettingsSection />
     </div>
   );
 }

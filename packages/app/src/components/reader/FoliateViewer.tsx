@@ -8,6 +8,16 @@ import type { BookDoc, BookFormat } from "@/lib/reader/document-loader";
 import { getDirection, isFixedLayoutBook } from "@/lib/reader/document-loader";
 import { getFontTheme } from "@/lib/reader/font-themes";
 import { registerIframeEventHandlers } from "@/lib/reader/iframe-event-handlers";
+import {
+  injectWordLensAnnotations,
+  installWordLensClickHandler,
+  removeWordLensAnnotations,
+} from "@/lib/dictionary/word-lens-injector";
+import {
+  injectCharacterLensAnnotations,
+  installCharacterLensClickHandler,
+  removeCharacterLensAnnotations,
+} from "@/lib/character/character-lens-injector";
 import type {
   ChapterParagraph,
   ChapterTranslationResult,
@@ -810,6 +820,10 @@ export interface FoliateViewerHandle {
   injectRuby: (mode: "zh-pinyin" | "zh-zhuyin" | "ja") => Promise<void>;
   /** Remove all ruby annotations from current document */
   removeRuby: () => Promise<void>;
+  /** Re-apply or remove Word Lens annotations in loaded documents */
+  refreshWordLens: () => Promise<void>;
+  /** Re-apply or remove Character Lens annotations in loaded documents */
+  refreshCharacterLens: () => Promise<void>;
 }
 
 interface FoliateViewerProps {
@@ -828,6 +842,8 @@ interface FoliateViewerProps {
   onToggleSearch?: () => void;
   onToggleToc?: () => void;
   onToggleChat?: () => void;
+  onLookupWord?: (word: string) => void;
+  onLookupCharacter?: (name: string) => void;
 }
 
 interface LinkEventDetail {
@@ -864,6 +880,8 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
       onToggleSearch,
       onToggleToc,
       onToggleChat,
+      onLookupWord,
+      onLookupCharacter,
     },
     ref,
   ) {
@@ -876,6 +894,50 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
     const [loading, setLoading] = useState(true);
     const [footnotePreview, setFootnotePreview] = useState<FootnotePreview | null>(null);
     const activeFootnoteKeyRef = useRef<string | null>(null);
+    const onLookupWordRef = useRef(onLookupWord);
+    onLookupWordRef.current = onLookupWord;
+    const onLookupCharacterRef = useRef(onLookupCharacter);
+    onLookupCharacterRef.current = onLookupCharacter;
+    const characterAnalysisInFlightRef = useRef(new Set<number>());
+
+    const applyWordLensToDoc = useCallback(
+      async (doc: Document) => {
+        installWordLensClickHandler(doc, (word) => onLookupWordRef.current?.(word));
+        const { getWordLensGlossary } = await import("@readany/core/services/dictionary-service");
+        const { useDictionaryStore } = await import("@readany/core/stores/dictionary-store");
+        const state = useDictionaryStore.getState();
+        if (!state.isWordLensEnabledForBook(bookKey) || state.dictionaries.length === 0) {
+          removeWordLensAnnotations(doc);
+          return;
+        }
+        const glossary = await getWordLensGlossary();
+        if (!glossary.size) {
+          removeWordLensAnnotations(doc);
+          return;
+        }
+        injectWordLensAnnotations(doc, glossary, state.wordLensLevel, 56);
+      },
+      [bookKey],
+    );
+
+    const refreshCharacterLensDoc = useCallback(
+      async (doc: Document) => {
+        installCharacterLensClickHandler(doc, (name) => onLookupCharacterRef.current?.(name));
+        const { useCharacterLensStore } = await import("@readany/core/stores/character-lens-store");
+        const store = useCharacterLensStore.getState();
+        if (!store.isEnabledForBook(bookKey)) {
+          removeCharacterLensAnnotations(doc);
+          return;
+        }
+        const profiles = store.getBookProfiles(bookKey);
+        if (!profiles.length) {
+          removeCharacterLensAnnotations(doc);
+          return;
+        }
+        injectCharacterLensAnnotations(doc, profiles, 80);
+      },
+      [bookKey],
+    );
 
     const applyPdfPageThemeFilter = useCallback(
       async (doc: Document, index: number, theme: AppTheme) => {
@@ -2108,6 +2170,26 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             console.warn("[removeRuby] Error:", err);
           }
         },
+        refreshWordLens: async () => {
+          try {
+            const contents = viewRef.current?.renderer?.getContents?.() ?? [];
+            for (const content of contents) {
+              if (content?.doc) await applyWordLensToDoc(content.doc as Document);
+            }
+          } catch (err) {
+            console.warn("[refreshWordLens] Error:", err);
+          }
+        },
+        refreshCharacterLens: async () => {
+          try {
+            const contents = viewRef.current?.renderer?.getContents?.() ?? [];
+            for (const content of contents) {
+              if (content?.doc) await refreshCharacterLensDoc(content.doc as Document);
+            }
+          } catch (err) {
+            console.warn("[refreshCharacterLens] Error:", err);
+          }
+        },
       }),
       [viewReady],
     );
@@ -2155,6 +2237,136 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         }));
       },
       [clearTTSHighlight, ensureDesktopTTS, getVisibleTTSSegments],
+    );
+
+    const analyzeCharacterLensDoc = useCallback(
+      async (doc: Document, sectionIndex: number) => {
+        const { useCharacterLensStore } = await import(
+          "@readany/core/stores/character-lens-store"
+        );
+        const store = useCharacterLensStore.getState();
+        if (!store.isEnabledForBook(bookKey)) {
+          removeCharacterLensAnnotations(doc);
+          return;
+        }
+        if (store.isSectionScanned(bookKey, sectionIndex)) {
+          await refreshCharacterLensDoc(doc);
+          return;
+        }
+        if (characterAnalysisInFlightRef.current.has(sectionIndex)) return;
+        characterAnalysisInFlightRef.current.add(sectionIndex);
+
+        try {
+          const chapterText = (doc.body?.innerText || doc.body?.textContent || "").trim();
+          if (chapterText.length < 40) {
+            store.markSectionScanned(bookKey, sectionIndex);
+            return;
+          }
+          const { useSettingsStore } = await import("@/stores/settings-store");
+          const aiConfig = useSettingsStore.getState().aiConfig;
+          const { analyzeCharactersWithAI, findCharacterAppearances } = await import(
+            "@readany/core/services/character-lens-service"
+          );
+          const { saveCharacterLensNote: saveCharacterNote } = await import(
+            "@readany/core/services/lens-note-service"
+          );
+
+          const tocItems = convertTOC(
+            (bookDoc.toc ?? []) as Array<{
+              id?: number;
+              label?: string;
+              href?: string;
+              subitems?: unknown[];
+            }>,
+          );
+          const flatToc: TOCItem[] = [];
+          const flattenToc = (items: TOCItem[]) => {
+            for (const item of items) {
+              flatToc.push(item);
+              if (item.subitems) flattenToc(item.subitems);
+            }
+          };
+          flattenToc(tocItems);
+          const sectionHref = bookDoc.sections?.[sectionIndex]?.href?.split("#")[0];
+          const chapterTitle =
+            flatToc.find(
+              (item) => sectionHref && item.href?.split("#")[0] === sectionHref,
+            )?.title || `第 ${sectionIndex + 1} 章`;
+          const titleForIndex = (index: number) => {
+            const href = bookDoc.sections?.[index]?.href?.split("#")[0];
+            return (
+              flatToc.find((item) => href && item.href?.split("#")[0] === href)?.title ||
+              `第 ${index + 1} 章`
+            );
+          };
+
+          const knownProfiles = store.getBookProfiles(bookKey);
+          const detections = await analyzeCharactersWithAI(aiConfig, {
+            bookTitle:
+              typeof bookDoc.metadata.title === "string"
+                ? bookDoc.metadata.title
+                : Object.values(bookDoc.metadata.title)[0] || bookKey,
+            chapterIndex: sectionIndex,
+            chapterTitle,
+            chapterText,
+            knownProfiles,
+            chapterTitles: Array.from({ length: sectionIndex + 1 }, (_, index) => ({
+              index,
+              title: titleForIndex(index),
+            })),
+          });
+
+          if (detections.length) {
+            const sectionTexts: Array<{ index: number; title: string; text: string }> = [];
+            const sections = bookDoc.sections ?? [];
+            for (let index = 0; index <= sectionIndex && index < sections.length; index++) {
+              try {
+                const sectionDoc = index === sectionIndex
+                  ? doc
+                  : await sections[index].createDocument();
+                sectionTexts.push({
+                  index,
+                  title: titleForIndex(index),
+                  text: (sectionDoc.body?.textContent || "").slice(0, 100000),
+                });
+              } catch {
+                // Skip unreadable sections while locating appearances.
+              }
+            }
+            store.upsertCharacters(
+              bookKey,
+              detections.map((detection) => ({
+                ...detection,
+                appearances: findCharacterAppearances(detection, sectionTexts, sectionIndex),
+              })),
+            );
+            const profiles = store.getBookProfiles(bookKey);
+            await Promise.all(
+              detections.map((detection) => {
+                const profile = profiles.find(
+                  (item) => item.name.toLocaleLowerCase() === detection.name.toLocaleLowerCase(),
+                );
+                return profile
+                  ? saveCharacterNote({
+                      bookId: bookKey,
+                      profile,
+                      chapterTitle: profile.appearances[0]?.chapterTitle,
+                    })
+                  : null;
+              }),
+            );
+            const { useAnnotationStore } = await import("@/stores/annotation-store");
+            await useAnnotationStore.getState().loadAnnotations(bookKey);
+          }
+          store.markSectionScanned(bookKey, sectionIndex);
+          await refreshCharacterLensDoc(doc);
+        } catch (error) {
+          console.warn("[CharacterLens] Analysis failed:", error);
+        } finally {
+          characterAnalysisInFlightRef.current.delete(sectionIndex);
+        }
+      },
+      [bookDoc, bookKey, convertTOC, refreshCharacterLensDoc],
     );
 
     // --- Section load handler ---
@@ -2214,6 +2426,9 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             console.warn("[FoliateViewer] Ruby injection failed:", err);
           }
         })();
+
+        void applyWordLensToDoc(detail.doc as Document);
+        void analyzeCharacterLensDoc(detail.doc as Document, detail.index ?? 0);
       },
       [
         appTheme,
@@ -2224,6 +2439,8 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         isFixedLayout,
         format,
         applyPdfPageThemeFilter,
+        applyWordLensToDoc,
+        analyzeCharacterLensDoc,
       ],
     );
     const docLoadHandlerRef = useRef(docLoadHandlerImpl);
@@ -3585,6 +3802,7 @@ function getRendererStyles(settings: ViewSettings, theme: AppTheme): string {
   const BASELINE_FONT_SIZE = 16;
   const layoutScale = settings.fontSize / BASELINE_FONT_SIZE;
   const scaledParagraphSpacing = Math.round(settings.paragraphSpacing * layoutScale);
+  const fontWeight = Math.min(800, Math.max(300, settings.fontWeight ?? 400));
 
   // When useBookFonts is enabled (default), do not force the reader font onto
   // html/body with !important: the book's own font-family (on html, body, or
@@ -3642,6 +3860,7 @@ html, body {
   background-color: ${bgColor} !important;
   color: ${fgColor} !important;
   font-size: ${settings.fontSize}px !important;
+  font-weight: ${fontWeight} !important;
   -webkit-text-size-adjust: none;
   text-size-adjust: none;
 }
@@ -3649,6 +3868,14 @@ html, body {
 ${readerFontOverride}
 body :not(#__readany_font_size_override):not(svg):not(svg *):not(math):not(math *):not(pre):not(pre *):not(code):not(code *):not(kbd):not(kbd *):not(samp):not(samp *):not(rt):not(rp) {
   font-size: ${settings.fontSize}px !important;
+}
+
+/* Font weight for normal reading text while preserving semantic bold text */
+p, div, blockquote, dd, li, span {
+  font-weight: ${fontWeight} !important;
+}
+strong, b {
+  font-weight: ${Math.max(700, fontWeight)} !important;
 }
 
 /* Line height for text blocks */

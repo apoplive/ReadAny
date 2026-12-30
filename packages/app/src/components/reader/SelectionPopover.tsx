@@ -2,6 +2,7 @@ import type { HighlightColor } from "@readany/core/types";
 import { HIGHLIGHT_COLORS, HIGHLIGHT_COLOR_HEX } from "@readany/core/types";
 import { cn } from "@readany/core/utils";
 import {
+  BookOpen,
   Check,
   Copy,
   Headphones,
@@ -27,6 +28,7 @@ interface SelectionPopoverProps {
   onHighlight: (color: HighlightColor) => void;
   onRemoveHighlight: () => void;
   onNote: () => void;
+  onLookup?: () => void;
   onCopy: () => void;
   onTranslate: () => void;
   onAskAI: () => void;
@@ -46,6 +48,7 @@ export function SelectionPopover({
   onHighlight,
   onRemoveHighlight,
   onNote,
+  onLookup,
   onCopy,
   onTranslate,
   onAskAI,
@@ -89,6 +92,9 @@ export function SelectionPopover({
       disabled: isPdf,
     },
     { icon: NotebookPen, label: t("reader.note"), onClick: onNote, disabled: isPdf },
+    ...(onLookup
+      ? [{ icon: BookOpen, label: t("reader.dictionary", "词典"), onClick: onLookup }]
+      : []),
     { icon: Copy, label: t("common.copy"), onClick: onCopy },
     { icon: Languages, label: t("reader.translate"), onClick: onTranslate },
     { icon: Sparkles, label: t("reader.askAI"), onClick: onAskAI },

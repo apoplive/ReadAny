@@ -1,4 +1,5 @@
 import {
+  BookOpenIcon,
   CopyIcon,
   HighlighterIcon,
   LanguagesIcon,
@@ -56,6 +57,7 @@ interface Props {
   onSpeak?: (text: string, cfi: string) => void;
   onNote?: (text: string, cfi: string) => void;
   onTranslate?: (text: string) => void;
+  onDictionary?: (text: string) => void;
   onRemoveHighlight?: () => void;
   existingHighlight?: { id: string; color: HighlightColor; note?: string } | null;
   defaultColor?: HighlightColor;
@@ -70,6 +72,7 @@ export function SelectionPopover({
   onSpeak,
   onNote,
   onTranslate,
+  onDictionary,
   onRemoveHighlight,
   existingHighlight,
   defaultColor = "yellow",
@@ -102,6 +105,7 @@ export function SelectionPopover({
     4 +
     (onNote ? 1 : 0) +
     (onTranslate ? 1 : 0) +
+    (onDictionary ? 1 : 0) +
     (onSpeak ? 1 : 0);
   const colorRowItemCount = HIGHLIGHT_COLORS.length + (canRemoveHighlight ? 2 : 0);
   const colorRowWidth = showColors
@@ -183,6 +187,11 @@ export function SelectionPopover({
     onDismiss();
   }, [selection.text, onTranslate, onDismiss]);
 
+  const handleDictionary = useCallback(() => {
+    onDictionary?.(selection.text);
+    onDismiss();
+  }, [selection.text, onDictionary, onDismiss]);
+
   const handleRemove = useCallback(() => {
     if (onRemoveHighlight) {
       onRemoveHighlight();
@@ -258,6 +267,12 @@ export function SelectionPopover({
           {onTranslate && (
             <TouchableOpacity style={s.iconBtn} onPress={handleTranslate}>
               <LanguagesIcon size={18} color={colors.foreground} />
+            </TouchableOpacity>
+          )}
+
+          {onDictionary && (
+            <TouchableOpacity style={s.iconBtn} onPress={handleDictionary}>
+              <BookOpenIcon size={18} color={colors.foreground} />
             </TouchableOpacity>
           )}
 

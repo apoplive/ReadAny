@@ -1,6 +1,8 @@
 import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
 import { BookmarkRibbon } from "@/components/reader/BookmarkRibbon";
+import { CharacterLensModal } from "@/components/reader/CharacterLensModal";
 import { ChapterTranslationSheet } from "@/components/reader/ChapterTranslationSheet";
+import { DictionaryLookupModal } from "@/components/reader/DictionaryLookupModal";
 import { ReadingProgressSlider } from "@/components/reader/ReadingProgressSlider";
 import { SelectionPopover } from "@/components/reader/SelectionPopover";
 import { StylusAnnotationModal } from "@/components/reader/StylusAnnotationModal";
@@ -42,9 +44,24 @@ import { runWithDbRetry } from "@readany/core/db/write-retry";
 import { useChapterTranslation } from "@readany/core/hooks";
 import { useReadingSession } from "@readany/core/hooks/use-reading-session";
 import { createSelectionNoteMutation, createStylusAnnotation } from "@readany/core/reader";
-import { getPlatformService } from "@readany/core/services";
-import { getCSSFontFace, useFontStore } from "@readany/core/stores";
+import {
+  analyzeCharactersWithAI,
+  findCharacterAppearances,
+  getPlatformService,
+  getWordLensGlossary,
+  lookupDictionary,
+  saveCharacterLensNote,
+  saveWordLensNote,
+} from "@readany/core/services";
+import {
+  getCSSFontFace,
+  useCharacterLensStore,
+  useDictionaryStore,
+  useFontStore,
+} from "@readany/core/stores";
 import type { HighlightColor, ReadSettings, TOCItem } from "@readany/core/types";
+import type { DictionaryLookupResult } from "@readany/core/types/dictionary";
+import type { CharacterLensProfile } from "@readany/core/types";
 import { eventBus } from "@readany/core/utils/event-bus";
 import { throttle } from "@readany/core/utils/throttle";
 import { Asset } from "expo-asset";
@@ -244,6 +261,12 @@ export function ReaderScreen({ route, navigation }: Props) {
   const [readerHtmlUri, setReaderHtmlUri] = useState<string | null>(null);
   const [currentCfi, setCurrentCfi] = useState("");
   const [selection, setSelection] = useState<SelectionEvent | null>(null);
+  const [dictionaryLookup, setDictionaryLookup] = useState<{
+    query: string;
+    result: DictionaryLookupResult | null;
+    loading: boolean;
+  } | null>(null);
+  const [selectedCharacterName, setSelectedCharacterName] = useState<string | null>(null);
   const [fontServerUrl, setFontServerUrl] = useState<string | null>(null);
   const [noteViewHighlight, setNoteViewHighlight] = useState<{
     id: string;
@@ -259,6 +282,26 @@ export function ReaderScreen({ route, navigation }: Props) {
     cfi: string;
     position: { x: number; y: number; selectionTop: number; selectionBottom: number };
   } | null>(null);
+  const dictionaryCount = useDictionaryStore((state) => state.dictionaries.length);
+  const wordLensGlobalEnabled = useDictionaryStore((state) => state.wordLensEnabled);
+  const wordLensLevel = useDictionaryStore((state) => state.wordLensLevel);
+  const bookWordLensEnabled = useDictionaryStore(
+    (state) => state.bookWordLensSettings[bookId],
+  );
+  const wordLensEnabled = bookWordLensEnabled ?? wordLensGlobalEnabled;
+  const characterLensGlobalEnabled = useCharacterLensStore((state) => state.enabled);
+  const bookCharacterLensEnabled = useCharacterLensStore(
+    (state) => state.bookCharacterLensSettings[bookId],
+  );
+  const characterLensEnabled = bookCharacterLensEnabled ?? characterLensGlobalEnabled;
+  const characterProfilesRecord = useCharacterLensStore(
+    (state) => state.books[bookId]?.profiles,
+  );
+  const characterProfiles = useMemo(
+    () => Object.values(characterProfilesRecord ?? {}),
+    [characterProfilesRecord],
+  );
+  const characterAnalysisInFlightRef = useRef(new Set<number>());
   const noteTooltipTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const noteTooltipVisibleRef = useRef(false);
   const suppressReaderTapUntilRef = useRef(0);
@@ -540,6 +583,33 @@ export function ReaderScreen({ route, navigation }: Props) {
     }
   }, [showControls, toolbarAnim]);
 
+  const handleDictionaryLookup = useCallback(async (text: string) => {
+    const query = text.trim();
+    if (!query) return;
+    setSelection(null);
+    setDictionaryLookup({ query, result: null, loading: true });
+    try {
+      const result = await lookupDictionary(query);
+      if (result?.entries.length) {
+        await saveWordLensNote({
+          bookId,
+          word: result.matchedWord || query,
+          entries: result.entries,
+          chapterTitle: currentChapter || undefined,
+        });
+        await loadAnnotations(bookId);
+      }
+      setDictionaryLookup((current) =>
+        current?.query === query ? { ...current, result, loading: false } : current,
+      );
+    } catch (error) {
+      console.error("[Dictionary] Lookup failed:", error);
+      setDictionaryLookup((current) =>
+        current?.query === query ? { ...current, result: null, loading: false } : current,
+      );
+    }
+  }, [bookId, currentChapter, loadAnnotations]);
+
   // Reader bridge
   const bridge = useReaderBridge({
     onReady: () => {
@@ -566,6 +636,7 @@ export function ReaderScreen({ route, navigation }: Props) {
       });
       bridge.applySettings({
         fontSize: computeEffectiveFontSize(settings.fontSize, settings.followSystemFontScale),
+        fontWeight: settings.fontWeight ?? 400,
         lineHeight: settings.lineHeight,
         paragraphSpacing: settings.paragraphSpacing,
         pageMargin: settings.pageMargin,
@@ -599,6 +670,12 @@ export function ReaderScreen({ route, navigation }: Props) {
           }
         })();
       }
+    },
+    onWordLensLookup: (word) => {
+      void handleDictionaryLookup(word);
+    },
+    onCharacterLensLookup: (name) => {
+      setSelectedCharacterName(name);
     },
     onBookTextMetrics: ({ totalCharacters }) => {
       totalBookCharactersRef.current = totalCharacters > 0 ? totalCharacters : null;
@@ -859,6 +936,124 @@ export function ReaderScreen({ route, navigation }: Props) {
       bookmark.onBookmarkSnippet(text);
     },
   });
+
+  useEffect(() => {
+    if (!webViewReady) return;
+    if (!wordLensEnabled || dictionaryCount === 0) {
+      bridge.removeWordLens();
+      return;
+    }
+    let cancelled = false;
+    void getWordLensGlossary()
+      .then((glossary) => {
+        if (cancelled) return;
+        bridge.setWordLensGlossary(Object.fromEntries(glossary), wordLensLevel);
+      })
+      .catch((error) => {
+        console.warn("[ReaderScreen] Failed to build Word Lens glossary:", error);
+        bridge.removeWordLens();
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    webViewReady,
+    dictionaryCount,
+    wordLensEnabled,
+    wordLensLevel,
+    bridge.removeWordLens,
+    bridge.setWordLensGlossary,
+  ]);
+
+  useEffect(() => {
+    if (!webViewReady) return;
+    if (!characterLensEnabled || characterProfiles.length === 0) {
+      bridge.removeCharacterLens();
+      return;
+    }
+    bridge.setCharacterLensProfiles(
+      characterProfiles.map(({ name, aliases, identity }) => ({ name, aliases, identity })),
+    );
+  }, [webViewReady, characterLensEnabled, characterProfiles, bridge.removeCharacterLens, bridge.setCharacterLensProfiles]);
+
+  useEffect(() => {
+    if (!webViewReady || loading || !characterLensEnabled) return;
+    const sectionIndex = currentSectionIndex;
+    const store = useCharacterLensStore.getState();
+    if (
+      store.isSectionScanned(bookId, sectionIndex) ||
+      characterAnalysisInFlightRef.current.has(sectionIndex)
+    ) {
+      return;
+    }
+    characterAnalysisInFlightRef.current.add(sectionIndex);
+    void (async () => {
+      try {
+        const paragraphs = await bridge.getChapterParagraphs();
+        const chapterText = paragraphs.map((paragraph) => paragraph.text).join("\n").trim();
+        if (chapterText.length < 40) {
+          store.markSectionScanned(bookId, sectionIndex);
+          return;
+        }
+        const sectionTexts = await bridge.getSectionTexts(sectionIndex);
+        const chapterTitle =
+          sectionTexts.find((section) => section.index === sectionIndex)?.title ||
+          currentChapter ||
+          `第 ${sectionIndex + 1} 章`;
+        const detections = await analyzeCharactersWithAI(
+          useSettingsStore.getState().aiConfig,
+          {
+            bookTitle: bookId,
+            chapterIndex: sectionIndex,
+            chapterTitle,
+            chapterText,
+            knownProfiles: store.getBookProfiles(bookId),
+            chapterTitles: sectionTexts.map(({ index, title }) => ({ index, title })),
+          },
+        );
+        if (detections.length) {
+          store.upsertCharacters(
+            bookId,
+            detections.map((detection) => ({
+              ...detection,
+              appearances: findCharacterAppearances(detection, sectionTexts, sectionIndex),
+            })),
+          );
+          const profiles = store.getBookProfiles(bookId);
+          await Promise.all(
+            detections.map((detection) => {
+              const profile = profiles.find(
+                (item) => item.name.toLocaleLowerCase() === detection.name.toLocaleLowerCase(),
+              );
+              return profile
+                ? saveCharacterLensNote({
+                    bookId,
+                    profile,
+                    chapterTitle: profile.appearances[0]?.chapterTitle,
+                  })
+                : null;
+            }),
+          );
+          await loadAnnotations(bookId);
+        }
+        store.markSectionScanned(bookId, sectionIndex);
+      } catch (error) {
+        console.warn("[ReaderScreen] Character Lens analysis failed:", error);
+      } finally {
+        characterAnalysisInFlightRef.current.delete(sectionIndex);
+      }
+    })();
+  }, [
+    webViewReady,
+    loading,
+    characterLensEnabled,
+    currentSectionIndex,
+    currentChapter,
+    bookId,
+    bridge.getChapterParagraphs,
+    bridge.getSectionTexts,
+    loadAnnotations,
+  ]);
 
   useEffect(() => {
     noteTooltipVisibleRef.current = !!noteTooltip;
@@ -1146,6 +1341,7 @@ export function ReaderScreen({ route, navigation }: Props) {
           paginatedLayout: readSettings.paginatedLayout,
           settings: {
             fontSize: readSettings.fontSize,
+            fontWeight: readSettings.fontWeight ?? 400,
             lineHeight: readSettings.lineHeight,
             paragraphSpacing: readSettings.paragraphSpacing,
             pageMargin: readSettings.pageMargin,
@@ -1663,6 +1859,9 @@ export function ReaderScreen({ route, navigation }: Props) {
             setShowTranslation(true);
             setTranslationText(text);
           }}
+          onDictionary={(text) => {
+            void handleDictionaryLookup(text);
+          }}
           existingHighlight={
             existingSelectionHighlight
               ? {
@@ -1684,6 +1883,31 @@ export function ReaderScreen({ route, navigation }: Props) {
           }}
         />
       )}
+
+      <DictionaryLookupModal
+        visible={!!dictionaryLookup}
+        query={dictionaryLookup?.query ?? ""}
+        result={dictionaryLookup?.result ?? null}
+        loading={dictionaryLookup?.loading ?? false}
+        onClose={() => setDictionaryLookup(null)}
+      />
+
+      <CharacterLensModal
+        visible={!!selectedCharacterName}
+        profile={
+          selectedCharacterName
+            ? (characterProfilesRecord?.[selectedCharacterName.toLocaleLowerCase()] ?? {
+                name: selectedCharacterName,
+                aliases: [],
+                identity: "",
+                appearances: [],
+                updatedAt: 0,
+              } satisfies CharacterLensProfile)
+            : null
+        }
+        onClose={() => setSelectedCharacterName(null)}
+        onNavigate={(chapterIndex) => bridge.goToSection(chapterIndex)}
+      />
 
       {/* Note Tooltip (long-press on wavy underline) */}
       {adjustedNoteTooltip && (

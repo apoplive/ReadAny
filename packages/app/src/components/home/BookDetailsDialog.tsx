@@ -28,6 +28,12 @@ import { extractLocalBookMetadata } from "@/lib/book/auto-metadata";
 import { invoke } from "@tauri-apps/api/core";
 import { useAppStore } from "@/stores/app-store";
 import { useLibraryStore } from "@/stores/library-store";
+import { buildBookExternalSearchUrl, fetchBookExternalInfo } from "@readany/core/services";
+import type {
+  BookExternalInfo,
+  BookExternalRating,
+  BookExternalSource,
+} from "@readany/core/services";
 import type { Book, BookReview } from "@readany/core/types";
 import {
   type BookMetadataFormValues,
@@ -47,11 +53,13 @@ import {
   ChevronDown,
   Cloud,
   Database,
+  ExternalLink,
   FileText,
   Folder,
   HardDrive,
   ImagePlus,
   Plus,
+  RefreshCw,
   Sparkles,
   Star,
   Trash2,
@@ -279,6 +287,9 @@ export function BookDetailsDialog({ book, open, onOpenChange }: BookDetailsDialo
   const [activeTab, setActiveTab] = useState<DetailsTab>("basic");
   const [draftActionBusy, setDraftActionBusy] = useState(false);
   const [draftActionResult, setDraftActionResult] = useState<DraftCreateResult | null>(null);
+  const [externalInfo, setExternalInfo] = useState<BookExternalInfo | null>(null);
+  const [externalLoading, setExternalLoading] = useState(false);
+  const [externalError, setExternalError] = useState<string | null>(null);
   const coverSrc = useResolvedSrc(values?.coverUrl);
   const hydratedBookIdRef = useRef<string | null>(null);
   const autoFilledBookIdRef = useRef<string | null>(null);
@@ -294,6 +305,9 @@ export function BookDetailsDialog({ book, open, onOpenChange }: BookDetailsDialo
       setActiveTab("basic");
       setDraftActionBusy(false);
       setDraftActionResult(null);
+      setExternalInfo(null);
+      setExternalLoading(false);
+      setExternalError(null);
       return;
     }
     if (!book) return;
@@ -307,6 +321,29 @@ export function BookDetailsDialog({ book, open, onOpenChange }: BookDetailsDialo
     setDraftActionBusy(false);
     setDraftActionResult(null);
   }, [book, open]);
+
+  useEffect(() => {
+    if (!open || !book) return;
+    let cancelled = false;
+    setExternalInfo(null);
+    setExternalError(null);
+    setExternalLoading(true);
+    void fetchBookExternalInfo(book)
+      .then((info) => {
+        if (!cancelled) setExternalInfo(info);
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setExternalError(error instanceof Error ? error.message : String(error));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setExternalLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [book?.id, open]);
 
   useEffect(() => {
     if (!open || !book || !values) return;
@@ -428,6 +465,19 @@ export function BookDetailsDialog({ book, open, onOpenChange }: BookDetailsDialo
       });
     } finally {
       setDraftActionBusy(false);
+    }
+  };
+
+  const handleRefreshExternalInfo = async () => {
+    if (!book || externalLoading) return;
+    setExternalLoading(true);
+    setExternalError(null);
+    try {
+      setExternalInfo(await fetchBookExternalInfo(book, { forceRefresh: true }));
+    } catch (error) {
+      setExternalError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setExternalLoading(false);
     }
   };
 
@@ -858,6 +908,16 @@ export function BookDetailsDialog({ book, open, onOpenChange }: BookDetailsDialo
                       editLabel={t("library.detailsEditDescription", "Edit description")}
                       doneLabel={t("common.done", "Done")}
                       onChange={(value) => setField("description", value)}
+                    />
+
+                    <ExternalBookInfoSection
+                      info={externalInfo}
+                      loading={externalLoading}
+                      error={externalError}
+                      locale={i18n.language}
+                      title={values.title}
+                      author={values.author}
+                      onRefresh={() => void handleRefreshExternalInfo()}
                     />
                   </>
                 ) : activeTab === "reviews" ? (
@@ -1510,6 +1570,196 @@ function ReviewsField({
         ))}
       </div>
     </section>
+  );
+}
+
+const EXTERNAL_SOURCE_NAMES: Record<BookExternalSource, string> = {
+  douban: "豆瓣",
+  goodreads: "Goodreads",
+  weread: "微信读书",
+};
+
+function formatExternalReviewDate(value: number | undefined, locale: string) {
+  if (!value) return "";
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    }).format(new Date(value));
+  } catch {
+    return "";
+  }
+}
+
+function ExternalBookInfoSection({
+  info,
+  loading,
+  error,
+  locale,
+  title,
+  author,
+  onRefresh,
+}: {
+  info: BookExternalInfo | null;
+  loading: boolean;
+  error: string | null;
+  locale: string;
+  title: string;
+  author: string;
+  onRefresh: () => void;
+}) {
+  const { t } = useTranslation();
+  const hasContent = Boolean(info?.authorBio || info?.ratings.length);
+
+  return (
+    <section className="rounded-lg border bg-card/45 p-4 shadow-sm">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-medium text-foreground">
+            {t("library.detailsExternalInfo", "外部评分与书评")}
+          </h3>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {t("library.detailsExternalInfoDesc", "来自豆瓣、Goodreads 和微信读书的公开信息")}
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-8 shrink-0 px-2 text-xs text-muted-foreground"
+          disabled={loading}
+          onClick={onRefresh}
+        >
+          <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
+          {t("library.detailsExternalRefresh", "刷新")}
+        </Button>
+      </div>
+
+      <div className="mt-3 flex flex-wrap gap-2">
+        {(["douban", "goodreads", "weread"] as const).map((source) => {
+          const matchedUrl = info?.ratings.find((rating) => rating.source === source)?.url;
+          const url = matchedUrl ?? buildBookExternalSearchUrl(source, title, author);
+
+          return (
+            <a
+              key={source}
+              href={url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 rounded-md border bg-background/75 px-2.5 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/10"
+            >
+              {EXTERNAL_SOURCE_NAMES[source]}
+              <ExternalLink className="size-3" />
+            </a>
+          );
+        })}
+      </div>
+
+      {error && !info ? (
+        <p className="mt-3 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          {t("library.detailsExternalLoadFailed", "暂时无法获取外部评分和书评")}
+        </p>
+      ) : null}
+
+      {info?.authorBio ? (
+        <div className="mt-4 rounded-md bg-background/75 p-3">
+          <p className="text-xs font-medium text-foreground">
+            {t("library.detailsAuthorBio", "作者简介")}
+          </p>
+          <p className="mt-1.5 whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
+            {info.authorBio}
+          </p>
+        </div>
+      ) : null}
+
+      {info?.ratings.length ? (
+        <div className="mt-3 grid gap-3">
+          {info.ratings.map((rating) => (
+            <ExternalRatingCard key={rating.source} rating={rating} locale={locale} />
+          ))}
+        </div>
+      ) : null}
+
+      {loading && !hasContent ? (
+        <div className="mt-4 flex items-center gap-2 rounded-md bg-background/75 px-3 py-3 text-xs text-muted-foreground">
+          <RefreshCw className="size-3.5 animate-spin" />
+          {t("library.detailsExternalLoading", "正在获取外部评分与书评…")}
+        </div>
+      ) : null}
+
+      {!loading && !error && !hasContent ? (
+        <p className="mt-3 text-xs text-muted-foreground">
+          {t("library.detailsExternalEmpty", "暂未找到可用的公开评分、书评或作者简介")}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+function ExternalRatingCard({ rating, locale }: { rating: BookExternalRating; locale: string }) {
+  const { t } = useTranslation();
+  const score = Number.isFinite(rating.score) ? rating.score.toFixed(1) : "—";
+
+  return (
+    <article className="rounded-md border bg-background/75 p-3">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="rounded bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
+            {EXTERNAL_SOURCE_NAMES[rating.source]}
+          </span>
+          {rating.label ? (
+            <span className="truncate text-xs text-muted-foreground">{rating.label}</span>
+          ) : null}
+        </div>
+        <div className="flex shrink-0 items-baseline gap-1">
+          <span className="text-lg font-semibold tabular-nums text-foreground">{score}</span>
+          <span className="text-xs text-muted-foreground">/{rating.maxScore}</span>
+        </div>
+      </div>
+
+      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+        {rating.count !== undefined ? (
+          <span>
+            {t("library.detailsExternalRatingCount", "{{count}} 人评分", {
+              count: rating.count,
+            })}
+          </span>
+        ) : null}
+        {rating.url ? (
+          <a
+            href={rating.url}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 text-primary hover:underline"
+          >
+            {t("library.detailsExternalOpenSource", "查看来源")}
+            <ExternalLink className="size-3" />
+          </a>
+        ) : null}
+      </div>
+
+      {rating.reviews.length ? (
+        <div className="mt-3 space-y-2 border-t pt-3">
+          {rating.reviews.map((review) => (
+            <blockquote key={review.id} className="text-xs leading-relaxed text-foreground/85">
+              <p>“{review.content}”</p>
+              {review.author || review.createdAt ? (
+                <footer className="mt-1 text-[11px] text-muted-foreground">
+                  {[review.author, formatExternalReviewDate(review.createdAt, locale)]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </footer>
+              ) : null}
+            </blockquote>
+          ))}
+        </div>
+      ) : (
+        <p className="mt-2 text-[11px] text-muted-foreground">
+          {t("library.detailsExternalNoReviews", "该来源暂未提供公开书评摘录")}
+        </p>
+      )}
+    </article>
   );
 }
 

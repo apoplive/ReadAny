@@ -57,6 +57,7 @@ export {
   getAllHighlightsWithBooks,
   getHighlightStats,
   insertHighlight,
+  upsertHighlight,
   updateHighlight,
   deleteHighlight,
 } from "./highlight-queries";

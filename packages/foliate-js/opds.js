@@ -15,8 +15,16 @@ export const REL = {
   ACQ: "http://opds-spec.org/acquisition",
   FACET: "http://opds-spec.org/facet",
   GROUP: "http://opds-spec.org/group",
-  COVER: ["http://opds-spec.org/image", "http://opds-spec.org/cover"],
-  THUMBNAIL: ["http://opds-spec.org/image/thumbnail", "http://opds-spec.org/thumbnail"],
+  COVER: [
+    "http://opds-spec.org/image",
+    "http://opds-spec.org/cover", // ManyBooks legacy, not in spec
+    "x-stanza-cover-image", // Lexcycle Stanza legacy
+  ],
+  THUMBNAIL: [
+    "http://opds-spec.org/image/thumbnail",
+    "http://opds-spec.org/thumbnail", // ManyBooks legacy, not in spec
+    "x-stanza-cover-image-thumbnail", // Lexcycle Stanza legacy
+  ],
 };
 
 export const SYMBOL = {

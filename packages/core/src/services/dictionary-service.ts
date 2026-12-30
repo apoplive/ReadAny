@@ -1,0 +1,402 @@
+import { getPlatformService } from "./platform";
+import {
+  parseJsonDictionaryFile,
+  parseStarDictFiles,
+  parseTsvDictionaryFile,
+} from "../import/stardict";
+import { useDictionaryStore } from "../stores/dictionary-store";
+import type {
+  DictionaryEntry,
+  DictionaryImportFile,
+  DictionaryLookupResult,
+  DictionaryPack,
+  DictionaryPackMeta,
+  WordLensLevel,
+  WordLensToken,
+} from "../types/dictionary";
+
+const DICTIONARY_DIR = "dictionaries";
+const packCache = new Map<string, DictionaryEntry[]>();
+
+function createId(): string {
+  try {
+    return `dict-${crypto.randomUUID()}`;
+  } catch {
+    return `dict-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+}
+
+function normalizeWord(value: string): string {
+  return value
+    .normalize("NFKC")
+    .toLocaleLowerCase()
+    .replace(/[’‘]/g, "'")
+    .replace(/^[\s"'“”‘’.,!?;:()[\]{}<>]+|[\s"'“”‘’.,!?;:()[\]{}<>]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function getLemmaCandidates(word: string): string[] {
+  const normalized = normalizeWord(word);
+  if (!normalized) return [];
+  const candidates = new Set<string>([normalized]);
+
+  const add = (value: string) => {
+    if (value.length >= 2) candidates.add(value);
+  };
+  const irregular: Record<string, string[]> = {
+    am: ["be"],
+    are: ["be"],
+    been: ["be"],
+    being: ["be"],
+    children: ["child"],
+    did: ["do"],
+    does: ["do"],
+    gone: ["go"],
+    had: ["have"],
+    has: ["have"],
+    is: ["be"],
+    men: ["man"],
+    mice: ["mouse"],
+    people: ["person"],
+    ran: ["run"],
+    saw: ["see"],
+    took: ["take"],
+    was: ["be"],
+    went: ["go"],
+    were: ["be"],
+    women: ["woman"],
+    worse: ["bad"],
+    worst: ["bad"],
+  };
+  for (const candidate of irregular[normalized] ?? []) add(candidate);
+
+  if (normalized.endsWith("ies") && normalized.length > 4) add(`${normalized.slice(0, -3)}y`);
+  if (normalized.endsWith("ves") && normalized.length > 4) {
+    add(`${normalized.slice(0, -3)}f`);
+    add(`${normalized.slice(0, -3)}fe`);
+  }
+  for (const suffix of ["ing", "ed", "er", "est", "ly"]) {
+    if (!normalized.endsWith(suffix) || normalized.length <= suffix.length + 2) continue;
+    const stem = normalized.slice(0, -suffix.length);
+    add(stem);
+    add(`${stem}e`);
+    if (
+      stem.length > 2 &&
+      stem[stem.length - 1] === stem[stem.length - 2]
+    ) {
+      add(stem.slice(0, -1));
+    }
+    if (stem.endsWith("i")) add(`${stem.slice(0, -1)}y`);
+  }
+  if (normalized.endsWith("es") && normalized.length > 4) add(normalized.slice(0, -2));
+  if (normalized.endsWith("s") && !normalized.endsWith("ss") && normalized.length > 3) {
+    add(normalized.slice(0, -1));
+  }
+  return Array.from(candidates);
+}
+
+async function getDictionaryDir(): Promise<string> {
+  const platform = getPlatformService();
+  const root = await platform.getDataDir();
+  const dir = await platform.joinPath(root, DICTIONARY_DIR);
+  try {
+    await platform.mkdir(dir);
+  } catch {
+    // Directory already exists.
+  }
+  return dir;
+}
+
+async function writePack(pack: DictionaryPack): Promise<void> {
+  const platform = getPlatformService();
+  const dir = await getDictionaryDir();
+  const path = await platform.joinPath(dir, `${pack.id}.json`);
+  await platform.writeTextFile(path, JSON.stringify(pack));
+}
+
+async function readPackEntries(id: string): Promise<DictionaryEntry[]> {
+  const cached = packCache.get(id);
+  if (cached) return cached;
+  const platform = getPlatformService();
+  const dir = await getDictionaryDir();
+  const path = await platform.joinPath(dir, `${id}.json`);
+  const text = await platform.readTextFile(path);
+  const parsed = JSON.parse(text) as DictionaryPack;
+  const entries = Array.isArray(parsed.entries) ? parsed.entries : [];
+  packCache.set(id, entries);
+  return entries;
+}
+
+export async function installDictionaryFiles(
+  files: DictionaryImportFile[],
+): Promise<DictionaryPackMeta[]> {
+  if (!files.length) throw new Error("未选择词典文件");
+  const parsedPacks: Array<Omit<DictionaryPack, "id" | "importedAt">> = [];
+  const starDict = await parseStarDictFiles(files);
+  if (starDict) {
+    parsedPacks.push(starDict);
+  } else {
+    let matched = false;
+    for (const file of files) {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith(".json")) {
+        matched = true;
+        const parsed = parseJsonDictionaryFile(file);
+        if (parsed) parsedPacks.push(parsed);
+      } else if (lower.endsWith(".tsv") || lower.endsWith(".txt")) {
+        matched = true;
+        const parsed = parseTsvDictionaryFile(file);
+        if (parsed) parsedPacks.push(parsed);
+      }
+    }
+    if (!matched) {
+      throw new Error("不支持的词典格式。请选择 StarDict、JSON 或 TSV/TXT 文件");
+    }
+  }
+  if (!parsedPacks.length) throw new Error("没有找到可导入的词典");
+
+  const installed: DictionaryPackMeta[] = [];
+  for (const parsed of parsedPacks) {
+    const pack: DictionaryPack = {
+      ...parsed,
+      id: createId(),
+      importedAt: Date.now(),
+    };
+    await writePack(pack);
+    packCache.set(pack.id, pack.entries);
+    const { entries: _entries, ...meta } = pack;
+    useDictionaryStore.getState().addDictionary(meta);
+    installed.push(meta);
+  }
+  return installed;
+}
+
+export async function removeInstalledDictionary(id: string): Promise<void> {
+  const platform = getPlatformService();
+  const dir = await getDictionaryDir();
+  const path = await platform.joinPath(dir, `${id}.json`);
+  try {
+    await platform.deleteFile(path);
+  } catch {
+    // The metadata can still be removed if the file is already gone.
+  }
+  packCache.delete(id);
+  useDictionaryStore.getState().removeDictionary(id);
+}
+
+async function loadInstalledEntries(): Promise<DictionaryEntry[]> {
+  const dictionaries = useDictionaryStore.getState().dictionaries;
+  const all: DictionaryEntry[] = [];
+  for (const dictionary of dictionaries) {
+    try {
+      all.push(...(await readPackEntries(dictionary.id)));
+    } catch (error) {
+      console.warn(`[Dictionary] Failed to load ${dictionary.name}:`, error);
+    }
+  }
+  return all;
+}
+
+function findEntries(entries: DictionaryEntry[], query: string): DictionaryEntry[] | null {
+  const candidates = getLemmaCandidates(query);
+  const index = new Map<string, DictionaryEntry[]>();
+  for (const entry of entries) {
+    const key = normalizeWord(entry.word);
+    const current = index.get(key);
+    if (current) current.push(entry);
+    else index.set(key, [entry]);
+  }
+  for (const candidate of candidates) {
+    const matches = index.get(candidate);
+    if (matches?.length) return matches;
+  }
+  return null;
+}
+
+export async function lookupDictionary(query: string): Promise<DictionaryLookupResult | null> {
+  const normalized = normalizeWord(query);
+  if (!normalized) return null;
+  const entries = await loadInstalledEntries();
+  if (!entries.length) return null;
+
+  if (normalized.split(/\s+/).length > 1) {
+    const direct = findEntries(entries, normalized);
+    if (direct) {
+      return { query, matchedWord: direct[0].word, entries: direct };
+    }
+    const words = normalized.match(/[a-z][a-z'’-]{1,}|[\u3400-\u9fff]{2,}/g) ?? [];
+    for (const word of words) {
+      const match = findEntries(entries, word);
+      if (match) return { query, matchedWord: match[0].word, entries: match };
+    }
+    return null;
+  }
+
+  const match = findEntries(entries, normalized);
+  return match ? { query, matchedWord: match[0].word, entries: match } : null;
+}
+
+function compactGloss(definition: string): string {
+  const line = definition
+    .split(/\r?\n/)
+    .map((part) => part.trim())
+    .find(Boolean) ?? "";
+  return line.length > 72 ? `${line.slice(0, 69)}…` : line;
+}
+
+export async function getWordLensGlossary(): Promise<Map<string, string>> {
+  const glossary = new Map<string, string>();
+  for (const entry of await loadInstalledEntries()) {
+    const word = normalizeWord(entry.word);
+    const gloss = compactGloss(entry.definition);
+    if (!word || !gloss || word.length > 48) continue;
+    if (!/^[a-z][a-z' -]*$|^[\u3400-\u9fff]{2,12}$/u.test(word)) continue;
+    if (!glossary.has(word)) glossary.set(word, gloss);
+  }
+  return glossary;
+}
+
+export function getWordLensMinLength(level: WordLensLevel): number {
+  const thresholds: Record<WordLensLevel, number> = {
+    A1: 4,
+    A2: 5,
+    B1: 6,
+    B2: 7,
+    C1: 9,
+    C2: 11,
+  };
+  return thresholds[level];
+}
+
+const COMMON_WORDS = new Set([
+  "about",
+  "after",
+  "again",
+  "against",
+  "always",
+  "another",
+  "because",
+  "before",
+  "being",
+  "between",
+  "could",
+  "doing",
+  "during",
+  "every",
+  "first",
+  "from",
+  "have",
+  "having",
+  "herself",
+  "himself",
+  "house",
+  "into",
+  "itself",
+  "might",
+  "more",
+  "most",
+  "never",
+  "other",
+  "ought",
+  "people",
+  "place",
+  "right",
+  "same",
+  "should",
+  "since",
+  "some",
+  "still",
+  "such",
+  "than",
+  "that",
+  "their",
+  "them",
+  "then",
+  "there",
+  "these",
+  "they",
+  "thing",
+  "think",
+  "this",
+  "those",
+  "through",
+  "time",
+  "under",
+  "until",
+  "very",
+  "want",
+  "were",
+  "what",
+  "when",
+  "where",
+  "which",
+  "while",
+  "will",
+  "with",
+  "would",
+  "your",
+  "yourself",
+]);
+
+function lookupGloss(glossary: Map<string, string>, word: string): { matched: string; gloss: string } | null {
+  for (const candidate of getLemmaCandidates(word)) {
+    const gloss = glossary.get(candidate);
+    if (gloss) return { matched: candidate, gloss };
+  }
+  return null;
+}
+
+export function scanWordLensText(
+  text: string,
+  glossary: Map<string, string>,
+  level: WordLensLevel,
+  maxTokens = 16,
+): WordLensToken[] {
+  if (!text || !glossary.size || maxTokens <= 0) return [];
+  const tokens: WordLensToken[] = [];
+  const minLatinLength = getWordLensMinLength(level);
+  const minCjkLength = Math.max(2, Math.min(6, Math.floor(getWordLensMinLength(level) / 2) + 1));
+  const occupied = new Uint8Array(text.length);
+
+  const latin = /[A-Za-z][A-Za-z'’-]*/g;
+  let match: RegExpExecArray | null;
+  while ((match = latin.exec(text)) && tokens.length < maxTokens) {
+    const word = match[0];
+    if (word.length < minLatinLength || COMMON_WORDS.has(word.toLowerCase())) continue;
+    const found = lookupGloss(glossary, word);
+    if (!found) continue;
+    for (let index = match.index; index < match.index + word.length; index++) occupied[index] = 1;
+    tokens.push({
+      start: match.index,
+      end: match.index + word.length,
+      word,
+      matchedWord: found.matched,
+      gloss: found.gloss,
+    });
+  }
+
+  for (let index = 0; index < text.length && tokens.length < maxTokens; index++) {
+    if (occupied[index] || !/[\u3400-\u9fff]/u.test(text[index])) continue;
+    let matchedWord = "";
+    let gloss = "";
+    for (let length = 8; length >= minCjkLength; length--) {
+      if (index + length > text.length) continue;
+      const candidate = text.slice(index, index + length);
+      if (!/^[㐀-䶿一-鿿豈-﫿]+$/u.test(candidate)) continue;
+      const value = glossary.get(candidate);
+      if (value) {
+        matchedWord = candidate;
+        gloss = value;
+        break;
+      }
+    }
+    if (!matchedWord) continue;
+    const endIndex = index + matchedWord.length;
+    for (let cursor = index; cursor < endIndex; cursor++) occupied[cursor] = 1;
+    tokens.push({ start: index, end: endIndex, word: matchedWord, matchedWord, gloss });
+    index = endIndex - 1;
+  }
+
+  return tokens.sort((left, right) => left.start - right.start);
+}

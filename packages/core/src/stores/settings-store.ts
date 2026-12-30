@@ -48,6 +48,7 @@ export interface SettingsState {
 
 const defaultReadSettings: ReadSettings = {
   fontSize: 16,
+  fontWeight: 400,
   lineHeight: 1.6,
   fontTheme: "system",
   useBookFonts: true,
@@ -116,6 +117,15 @@ function migrateSettingsState(state: SettingsState): SettingsState {
       readSettings: {
         ...next.readSettings,
         justifyBodyText: true,
+      },
+    };
+  }
+  if (next.readSettings?.fontWeight === undefined) {
+    next = {
+      ...next,
+      readSettings: {
+        ...next.readSettings,
+        fontWeight: 400,
       },
     };
   }

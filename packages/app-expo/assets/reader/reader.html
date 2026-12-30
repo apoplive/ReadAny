@@ -163,7 +163,7 @@
 
   <script>
 (() => {
-  // ../core/src/reader/justified-text.ts
+  // packages/core/src/reader/justified-text.ts
   var BR_CONTAINER_SELECTOR = "p, div, blockquote, dd, li, h1, h2, h3, h4, h5, h6, td, th, section, article, caption, figcaption";
   var PIN_ATTR = "data-readany-justify-pinned";
   var ORIGINAL_ATTR = "data-readany-justify-original";
@@ -332,7 +332,7 @@ ${rules.map((rule) => `  ${rule}`).join("\n")}
     };
   }
 
-  // ../core/src/reader/justified-text-entry.ts
+  // packages/core/src/reader/justified-text-entry.ts
   installReadAnyJustifiedText(globalThis);
 })();
 
@@ -376,6 +376,7 @@ ${rules.map((rule) => `  ${rule}`).join("\n")}
     let currentSectionUsesVerticalWriting = false;
     let currentPaginatedLayout = 'double';
     let currentFontSize = 16;
+    let currentFontWeight = 400;
     let currentLineHeight = 1.6;
     let currentParagraphSpacing = 8;
     let currentJustifyBodyText = true;
@@ -1789,10 +1790,18 @@ ${rules.map((rule) => `  ${rule}`).join("\n")}
           attachPullBookmarkListener(doc);
           attachSelectionListener(doc);
           attachNoteLongPress(doc);
+          attachWordLensHandler(doc);
+          attachCharacterLensHandler(doc);
           refreshUserAnnotations(100);
           // Auto-inject ruby annotations if enabled
           if (_rubyMode && (_rubyWordDict || _rubyCharDict)) {
             try { doInjectRubyAnnotations(doc, _rubyMode); } catch(e) {}
+          }
+          if (_wordLensEnabled) {
+            try { doInjectWordLens(doc); } catch(e) {}
+          }
+          if (_characterLensProfiles.length) {
+            try { doInjectCharacterLens(doc); } catch(e) {}
           }
         });
 
@@ -2095,6 +2104,9 @@ ${rules.map((rule) => `  ${rule}`).join("\n")}
       if (settings.fontSize !== undefined) {
         currentFontSize = settings.fontSize;
       }
+      if (settings.fontWeight !== undefined) {
+        currentFontWeight = Math.min(800, Math.max(300, Number(settings.fontWeight) || 400));
+      }
       if (settings.lineHeight !== undefined) {
         currentLineHeight = settings.lineHeight;
       }
@@ -2109,7 +2121,7 @@ ${rules.map((rule) => `  ${rule}`).join("\n")}
           settings.paginatedLayout === 'single' ? 'single' : 'double';
       }
 
-      if (settings.fontSize !== undefined || settings.lineHeight !== undefined || settings.fontTheme !== undefined || settings.paragraphSpacing !== undefined || settings.justifyBodyText !== undefined
+      if (settings.fontSize !== undefined || settings.fontWeight !== undefined || settings.lineHeight !== undefined || settings.fontTheme !== undefined || settings.paragraphSpacing !== undefined || settings.justifyBodyText !== undefined
           || settings.customFontFamily !== undefined || settings.customFontFaceCSS !== undefined || settings.useBookFonts !== undefined) {
         const fontThemes = {
           default: { cjk: '-apple-system, BlinkMacSystemFont, system-ui, sans-serif', serif: '-apple-system, BlinkMacSystemFont, system-ui, sans-serif' },
@@ -2132,6 +2144,7 @@ ${rules.map((rule) => `  ${rule}`).join("\n")}
           }
         }
         const fSize = currentFontSize;
+        const fWeight = currentFontWeight;
         const lh = currentLineHeight;
         // paragraphSpacing/pageMargin are stored as px tuned at the
         // default 16px font size. Scale them with the actual font size so
@@ -2196,6 +2209,7 @@ ${rules.map((rule) => `  ${rule}`).join("\n")}
           :root:not(.vrtl):not(.vltr),
           :root:not(.vrtl):not(.vltr) body {
             font-size: ${fSize}px !important;
+            font-weight: ${fWeight} !important;
             -webkit-text-size-adjust: none;
             text-size-adjust: none;
           }
@@ -2217,6 +2231,11 @@ ${rules.map((rule) => `  ${rule}`).join("\n")}
           :root:not(.vrtl):not(.vltr) li,
           :root:not(.vrtl):not(.vltr) span {
             font-size: ${fSize}px !important;
+            font-weight: ${fWeight} !important;
+          }
+          :root:not(.vrtl):not(.vltr) strong,
+          :root:not(.vrtl):not(.vltr) b {
+            font-weight: ${Math.max(700, fWeight)} !important;
           }
           :root:not(.vrtl):not(.vltr) p,
           :root:not(.vrtl):not(.vltr) div,
@@ -4513,6 +4532,43 @@ html, body {
       const segments = await getSectionTTSSegmentsFromBook(sectionIndex, count);
       postToRN('sectionTTSSegments', { requestId: requestId || null, segments });
     };
+    window.doGetSectionTexts = async function (maxIndex, requestId) {
+      try {
+        const sections = currentBook && Array.isArray(currentBook.sections) ? currentBook.sections : [];
+        const results = [];
+        const limit = Math.min(sections.length - 1, Math.max(0, Number(maxIndex) || 0), 199);
+        const tocLabelMap = new Map();
+        (function collectToc(items) {
+          if (!Array.isArray(items)) return;
+          for (const item of items) {
+            if (item && item.href) {
+              const href = String(item.href).split('#')[0];
+              const label = String(item.label || item.title || '').trim();
+              if (label && !tocLabelMap.has(href)) tocLabelMap.set(href, label);
+            }
+            if (item && Array.isArray(item.subitems)) collectToc(item.subitems);
+          }
+        })(currentBook && currentBook.toc);
+        for (let index = 0; index <= limit; index++) {
+          const section = sections[index];
+          if (!section || typeof section.createDocument !== 'function') continue;
+          try {
+            const doc = await section.createDocument();
+            const hrefKey = String(section.href || section.id || '').split('#')[0];
+            results.push({
+              index,
+              title: tocLabelMap.get(hrefKey) || `第 ${index + 1} 章`,
+              text: String((doc.body && doc.body.textContent) || '').slice(0, 100000),
+            });
+          } catch (error) {
+            console.warn('[CharacterLens] Failed to read section', index, error);
+          }
+        }
+        postToRN('sectionTexts', { requestId: requestId || null, sections: results });
+      } catch (error) {
+        postToRN('sectionTexts', { requestId: requestId || null, sections: [] });
+      }
+    };
     window.doGetChapterParagraphs = function () {
       handleGetChapterParagraphs();
     };
@@ -5341,6 +5397,362 @@ html, body {
         if (el.parentNode) el.parentNode.replaceChild(textNode, el);
       }
     }
+
+    // ─── Word Lens inline dictionary hints ───
+    var WORD_LENS_STYLE_ID = 'readany-word-lens-style';
+    var WORD_LENS_CLASS = 'readany-word-lens';
+    var _wordLensGlossary = {};
+    var _wordLensLevel = 'B1';
+    var _wordLensEnabled = false;
+    var _lastWordLensLookupAt = 0;
+
+    function wordLensInstallStyle(doc) {
+      if (!doc || doc.getElementById(WORD_LENS_STYLE_ID)) return;
+      var style = doc.createElement('style');
+      style.id = WORD_LENS_STYLE_ID;
+      style.textContent = [
+        '.' + WORD_LENS_CLASS + ' { ruby-position: over; -webkit-ruby-position: before; ruby-align: center; cursor: help; text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 0.16em; }',
+        '.' + WORD_LENS_CLASS + ' rt { color: var(--readany-word-lens-color, currentColor); opacity: 0.62; font-family: inherit; font-size: 0.52em; font-style: normal; font-weight: 400; line-height: 1.12; max-width: 12em; overflow: hidden; text-overflow: ellipsis; user-select: none; -webkit-user-select: none; white-space: nowrap; }',
+      ].join('\n');
+      (doc.head || doc.documentElement).appendChild(style);
+    }
+
+    function wordLensRestoreBase(el) {
+      var text = '';
+      for (var i = 0; i < el.childNodes.length; i++) {
+        var node = el.childNodes[i];
+        if (node.nodeType === 3) text += node.nodeValue || '';
+        else if (node.nodeType === 1) {
+          var tag = String(node.localName || '').toLowerCase();
+          if (tag !== 'rt' && tag !== 'rp') text += wordLensRestoreBase(node);
+        }
+      }
+      return text;
+    }
+
+    function wordLensRemove(doc) {
+      if (!doc) return;
+      var rubies = doc.querySelectorAll('ruby.' + WORD_LENS_CLASS);
+      for (var i = 0; i < rubies.length; i++) {
+        var ruby = rubies[i];
+        if (ruby.parentNode) ruby.parentNode.replaceChild(doc.createTextNode(wordLensRestoreBase(ruby)), ruby);
+      }
+    }
+
+    function wordLensMinLatin(level) {
+      var thresholds = { A1: 4, A2: 5, B1: 6, B2: 7, C1: 9, C2: 11 };
+      return thresholds[level] || 6;
+    }
+
+    function wordLensCandidates(word) {
+      var lower = String(word || '').toLowerCase().replace(/[’‘]/g, "'");
+      var result = [lower];
+      function add(value) { if (value && value.length >= 2 && result.indexOf(value) < 0) result.push(value); }
+      if (/ies$/.test(lower) && lower.length > 4) add(lower.slice(0, -3) + 'y');
+      if (/ves$/.test(lower) && lower.length > 4) { add(lower.slice(0, -3) + 'f'); add(lower.slice(0, -3) + 'fe'); }
+      if (/ing$/.test(lower) && lower.length > 5) { var ingStem = lower.slice(0, -3); add(ingStem); add(ingStem + 'e'); if (ingStem.length > 2 && ingStem.slice(-1) === ingStem.slice(-2, -1)) add(ingStem.slice(0, -1)); }
+      if (/ed$/.test(lower) && lower.length > 4) { var edStem = lower.slice(0, -2); add(edStem); add(edStem + 'e'); if (edStem.length > 2 && edStem.slice(-1) === edStem.slice(-2, -1)) add(edStem.slice(0, -1)); }
+      if (/es$/.test(lower) && lower.length > 4) add(lower.slice(0, -2));
+      if (/s$/.test(lower) && !/ss$/.test(lower) && lower.length > 3) add(lower.slice(0, -1));
+      if (/ly$/.test(lower) && lower.length > 5) add(lower.slice(0, -2));
+      return result;
+    }
+
+    function wordLensLookupGloss(word) {
+      var candidates = wordLensCandidates(word);
+      for (var i = 0; i < candidates.length; i++) {
+        var gloss = _wordLensGlossary[candidates[i]];
+        if (gloss) return { matched: candidates[i], gloss: gloss };
+      }
+      return null;
+    }
+
+    function wordLensScan(text, maxTokens) {
+      var tokens = [];
+      var occupied = {};
+      var minLatin = wordLensMinLatin(_wordLensLevel);
+      var minCjk = Math.max(2, Math.min(6, Math.floor(minLatin / 2) + 1));
+      var regex = /[A-Za-z][A-Za-z'’-]*/g;
+      var match;
+      while ((match = regex.exec(text)) && tokens.length < maxTokens) {
+        var word = match[0];
+        if (word.length < minLatin) continue;
+        var found = wordLensLookupGloss(word);
+        if (!found) continue;
+        tokens.push({ start: match.index, end: match.index + word.length, word: word, matched: found.matched, gloss: found.gloss });
+      }
+      for (var i = 0; i < text.length && tokens.length < maxTokens; i++) {
+        if (occupied[i] || !/[\u3400-\u9fff]/.test(text.charAt(i))) continue;
+        var matched = '';
+        var gloss = '';
+        for (var len = 8; len >= minCjk; len--) {
+          if (i + len > text.length) continue;
+          var candidate = text.slice(i, i + len);
+          if (!/^[\u3400-\u9fff]+$/.test(candidate)) continue;
+          var direct = _wordLensGlossary[candidate];
+          if (direct) { matched = candidate; gloss = direct; break; }
+        }
+        if (!matched) continue;
+        for (var c = i; c < i + matched.length; c++) occupied[c] = true;
+        tokens.push({ start: i, end: i + matched.length, word: matched, matched: matched, gloss: gloss });
+        i += matched.length - 1;
+      }
+      tokens.sort(function(a, b) { return a.start - b.start; });
+      return tokens;
+    }
+
+    function doInjectWordLens(doc) {
+      if (!doc || !doc.body || !_wordLensEnabled) return;
+      wordLensRemove(doc);
+      wordLensInstallStyle(doc);
+      var walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, null);
+      var textNodes = [];
+      var current;
+      while ((current = walker.nextNode())) {
+        var value = current.nodeValue || '';
+        if (!value.trim()) continue;
+        var parent = current.parentElement;
+        if (!parent || (parent.closest && parent.closest('ruby, rt, rp, script, style, .readany-translation, .' + WORD_LENS_CLASS))) continue;
+        textNodes.push(current);
+      }
+      var annotated = 0;
+      for (var n = 0; n < textNodes.length && annotated < 48; n++) {
+        var node = textNodes[n];
+        var source = node.nodeValue || '';
+        var tokens = wordLensScan(source, Math.min(10, 48 - annotated));
+        if (!tokens.length) continue;
+        var fragment = doc.createDocumentFragment();
+        var cursor = 0;
+        for (var t = 0; t < tokens.length; t++) {
+          var token = tokens[t];
+          if (token.start > cursor) fragment.appendChild(doc.createTextNode(source.slice(cursor, token.start)));
+          var ruby = doc.createElement('ruby');
+          ruby.className = WORD_LENS_CLASS;
+          ruby.setAttribute('data-word', token.matched);
+          ruby.setAttribute('data-display-word', token.word);
+          ruby.setAttribute('cfi-skip', '');
+          ruby.setAttribute('cfi-inert', '');
+          ruby.appendChild(doc.createTextNode(token.word));
+          var rt = doc.createElement('rt');
+          rt.textContent = token.gloss;
+          ruby.appendChild(rt);
+          fragment.appendChild(ruby);
+          cursor = token.end;
+          annotated++;
+        }
+        if (cursor < source.length) fragment.appendChild(doc.createTextNode(source.slice(cursor)));
+        if (node.parentNode) node.parentNode.replaceChild(fragment, node);
+      }
+    }
+
+    function getCurrentWordLensDoc() {
+      if (view && view.renderer && view.renderer.getContents) {
+        var contents = view.renderer.getContents();
+        if (contents && contents.length && contents[0] && contents[0].doc) return contents[0].doc;
+      }
+      var iframes = document.querySelectorAll('iframe');
+      for (var i = 0; i < iframes.length; i++) {
+        try {
+          var frameDoc = iframes[i].contentDocument || (iframes[i].contentWindow && iframes[i].contentWindow.document);
+          if (frameDoc && frameDoc.body) return frameDoc;
+        } catch(e) {}
+      }
+      return null;
+    }
+
+    function findWordLensRuby(target) {
+      var el = target;
+      while (el && el.nodeType === 1) {
+        if (el.classList && el.classList.contains(WORD_LENS_CLASS)) return el;
+        el = el.parentElement;
+      }
+      return null;
+    }
+
+    function emitWordLensLookup(event) {
+      var ruby = findWordLensRuby(event.target);
+      if (!ruby) return;
+      var now = Date.now();
+      if (now - _lastWordLensLookupAt < 250) return;
+      _lastWordLensLookupAt = now;
+      if (event.cancelable) event.preventDefault();
+      event.stopPropagation();
+      var word = ruby.getAttribute('data-word') || ruby.getAttribute('data-display-word') || ruby.textContent || '';
+      if (word.trim()) postToRN('wordLensLookup', { word: word.trim() });
+    }
+
+    function attachWordLensHandler(doc) {
+      if (!doc || doc.__readany_word_lens_handler) return;
+      doc.__readany_word_lens_handler = true;
+      doc.addEventListener('touchend', emitWordLensLookup, { capture: true, passive: false });
+      doc.addEventListener('click', emitWordLensLookup, true);
+    }
+
+    window.setWordLensGlossary = function(glossaryJson, level) {
+      try {
+        var parsed = typeof glossaryJson === 'string' ? JSON.parse(glossaryJson) : glossaryJson;
+        _wordLensGlossary = parsed && typeof parsed === 'object' ? parsed : {};
+        _wordLensLevel = level || 'B1';
+        _wordLensEnabled = Object.keys(_wordLensGlossary).length > 0;
+        var doc = getCurrentWordLensDoc();
+        if (doc) doInjectWordLens(doc);
+      } catch(e) { console.error('[WordLens] Failed to set glossary:', e); }
+    };
+
+    window.removeWordLens = function() {
+      _wordLensEnabled = false;
+      _wordLensGlossary = {};
+      wordLensRemove(getCurrentWordLensDoc());
+    };
+
+    // ─── Character Lens annotations ───
+    var CHARACTER_LENS_STYLE_ID = 'readany-character-lens-style';
+    var CHARACTER_LENS_CLASS = 'readany-character-lens';
+    var _characterLensProfiles = [];
+    var _lastCharacterLensLookupAt = 0;
+
+    function characterLensInstallStyle(doc) {
+      if (!doc || doc.getElementById(CHARACTER_LENS_STYLE_ID)) return;
+      var style = doc.createElement('style');
+      style.id = CHARACTER_LENS_STYLE_ID;
+      style.textContent = '.' + CHARACTER_LENS_CLASS + ' { cursor: help; text-decoration-line: underline; text-decoration-style: wavy; text-decoration-thickness: 1px; text-decoration-color: color-mix(in srgb, var(--primary, #3b82f6) 72%, transparent); text-underline-offset: 0.17em; background: color-mix(in srgb, var(--primary, #3b82f6) 7%, transparent); border-radius: 2px; }';
+      (doc.head || doc.documentElement).appendChild(style);
+    }
+
+    function characterLensRestoreBase(el) {
+      var text = '';
+      for (var i = 0; i < el.childNodes.length; i++) {
+        var node = el.childNodes[i];
+        if (node.nodeType === 3) text += node.nodeValue || '';
+        else if (node.nodeType === 1) text += characterLensRestoreBase(node);
+      }
+      return text;
+    }
+
+    function characterLensRemove(doc) {
+      if (!doc) return;
+      var markers = doc.querySelectorAll('span.' + CHARACTER_LENS_CLASS);
+      for (var i = 0; i < markers.length; i++) {
+        var marker = markers[i];
+        if (marker.parentNode) marker.parentNode.replaceChild(doc.createTextNode(characterLensRestoreBase(marker)), marker);
+      }
+    }
+
+    function characterLensNames() {
+      var names = [];
+      for (var i = 0; i < _characterLensProfiles.length; i++) {
+        var profile = _characterLensProfiles[i];
+        var values = [profile.name].concat(profile.aliases || []);
+        for (var j = 0; j < values.length; j++) {
+          var value = String(values[j] || '').trim();
+          if (value) names.push({ value: value, profile: profile });
+        }
+      }
+      names.sort(function(a, b) { return b.value.length - a.value.length; });
+      return names;
+    }
+
+    function isCharacterBoundary(text, start, length, name) {
+      if (/[\u3400-\u9fff]/.test(name)) return true;
+      var before = start > 0 ? text.charAt(start - 1) : '';
+      var after = start + length < text.length ? text.charAt(start + length) : '';
+      var wordRe = /[A-Za-z0-9\u00C0-\u024F]/;
+      return !wordRe.test(before) && !wordRe.test(after);
+    }
+
+    function doInjectCharacterLens(doc) {
+      if (!doc || !doc.body || !_characterLensProfiles.length) return;
+      characterLensRemove(doc);
+      characterLensInstallStyle(doc);
+      var names = characterLensNames();
+      if (!names.length) return;
+      var walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, null);
+      var nodes = [];
+      var current;
+      while ((current = walker.nextNode())) {
+        if (!(current.nodeValue || '').trim()) continue;
+        var parent = current.parentElement;
+        if (!parent || (parent.closest && parent.closest('span.' + CHARACTER_LENS_CLASS + ', ruby, rt, rp, script, style, .readany-translation'))) continue;
+        nodes.push(current);
+      }
+      var annotated = 0;
+      for (var n = 0; n < nodes.length && annotated < 80; n++) {
+        var node = nodes[n];
+        var source = node.nodeValue || '';
+        var fragment = doc.createDocumentFragment();
+        var cursor = 0;
+        while (cursor < source.length && annotated < 80) {
+          var next = null;
+          for (var i = 0; i < names.length; i++) {
+            var from = cursor;
+            while (from < source.length) {
+              var start = source.indexOf(names[i].value, from);
+              if (start < 0) break;
+              if (isCharacterBoundary(source, start, names[i].value.length, names[i].value)) {
+                if (!next || start < next.start) next = { start: start, end: start + names[i].value.length, profile: names[i].profile };
+                break;
+              }
+              from = start + 1;
+            }
+          }
+          if (!next) break;
+          if (next.start > cursor) fragment.appendChild(doc.createTextNode(source.slice(cursor, next.start)));
+          var marker = doc.createElement('span');
+          marker.className = CHARACTER_LENS_CLASS;
+          marker.setAttribute('data-character', next.profile.name);
+          marker.setAttribute('cfi-skip', '');
+          marker.setAttribute('cfi-inert', '');
+          marker.title = next.profile.identity || next.profile.name;
+          marker.textContent = source.slice(next.start, next.end);
+          fragment.appendChild(marker);
+          cursor = next.end;
+          annotated++;
+        }
+        if (cursor < source.length) fragment.appendChild(doc.createTextNode(source.slice(cursor)));
+        if (cursor > 0 && node.parentNode) node.parentNode.replaceChild(fragment, node);
+      }
+    }
+
+    function findCharacterLensMarker(target) {
+      var el = target;
+      while (el && el.nodeType === 1) {
+        if (el.classList && el.classList.contains(CHARACTER_LENS_CLASS)) return el;
+        el = el.parentElement;
+      }
+      return null;
+    }
+
+    function emitCharacterLensLookup(event) {
+      var marker = findCharacterLensMarker(event.target);
+      if (!marker) return;
+      var now = Date.now();
+      if (now - _lastCharacterLensLookupAt < 250) return;
+      _lastCharacterLensLookupAt = now;
+      if (event.cancelable) event.preventDefault();
+      event.stopPropagation();
+      var name = marker.getAttribute('data-character') || marker.textContent || '';
+      if (name.trim()) postToRN('characterLensLookup', { name: name.trim() });
+    }
+
+    function attachCharacterLensHandler(doc) {
+      if (!doc || doc.__readany_character_lens_handler) return;
+      doc.__readany_character_lens_handler = true;
+      doc.addEventListener('touchend', emitCharacterLensLookup, { capture: true, passive: false });
+      doc.addEventListener('click', emitCharacterLensLookup, true);
+    }
+
+    window.setCharacterLensProfiles = function(profilesJson) {
+      try {
+        var parsed = typeof profilesJson === 'string' ? JSON.parse(profilesJson) : profilesJson;
+        _characterLensProfiles = Array.isArray(parsed) ? parsed : [];
+        doInjectCharacterLens(getCurrentWordLensDoc());
+      } catch(e) { console.error('[CharacterLens] Failed to set profiles:', e); }
+    };
+
+    window.removeCharacterLens = function() {
+      _characterLensProfiles = [];
+      characterLensRemove(getCurrentWordLensDoc());
+    };
 
     // Called from RN to set dict data
     window.setRubyDicts = function(wordDictJson, charDictJson) {
