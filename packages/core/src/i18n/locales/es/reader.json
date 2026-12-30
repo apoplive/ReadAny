@@ -75,7 +75,19 @@
     "returnToOriginal": "¿Volver a la posición anterior a la búsqueda?",
     "searchComplete": "Búsqueda completa",
     "unknownBook": "Libro sin título",
-    "viewNote": "Ver nota"
+    "viewNote": "Ver nota",
+    "stylusAnnotation": "Anotación manuscrita",
+    "stylusHint": "Usa un lápiz o puntero para dibujar en la página",
+    "stylusColor": "Color del lápiz",
+    "stylusWidth": "Grosor del lápiz",
+    "stylusUndo": "Deshacer trazo",
+    "stylusClear": "Borrar dibujo",
+    "stylusCancel": "Cancelar dibujo",
+    "stylusCommentPlaceholder": "Añade una nota (opcional)",
+    "stylusSave": "Guardar como nota",
+    "stylusSaved": "Nota manuscrita guardada",
+    "stylusSaveFailed": "No se pudo determinar la página actual",
+    "stylusExportFailed": "No se pudo exportar el dibujo como imagen"
   },
   "bookmarks": {
     "title": "Marcadores",

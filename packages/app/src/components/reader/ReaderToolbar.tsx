@@ -16,6 +16,7 @@ import {
   Maximize,
   MessageSquare,
   NotebookPen,
+  PenLine,
   Pin,
   RotateCcw,
   Search,
@@ -38,6 +39,8 @@ interface ReaderToolbarProps {
   onGoToChapter?: (href: string) => void;
   onToggleSearch?: () => void;
   onToggleToc?: () => void;
+  isStylusMode?: boolean;
+  onToggleStylus?: () => void;
   onToggleSettings?: () => void;
   onToggleChat?: () => void;
   onToggleTTS?: () => void;
@@ -71,6 +74,8 @@ export function ReaderToolbar({
   onGoToChapter: _onGoToChapter,
   onToggleSearch,
   onToggleToc,
+  isStylusMode = false,
+  onToggleStylus,
   onToggleSettings,
   onToggleChat,
   onToggleTTS,
@@ -198,6 +203,16 @@ export function ReaderToolbar({
           title={t("notebook.title")}
         >
           <NotebookPen className="h-3.5 w-3.5" />
+        </Button>
+
+        <Button
+          variant="ghost"
+          size="icon"
+          className={`h-7 w-7 ${isStylusMode ? "bg-primary/10 text-primary" : ""}`}
+          onClick={onToggleStylus}
+          title={t("reader.stylusAnnotation")}
+        >
+          <PenLine className="h-3.5 w-3.5" />
         </Button>
 
         <Button

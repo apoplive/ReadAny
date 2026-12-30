@@ -39,6 +39,7 @@ import { useChapterTranslation } from "@readany/core/hooks";
 import { getPlatformService } from "@readany/core/services";
 import { getCSSFontFace, useFontStore, useReadingSessionStore } from "@readany/core/stores";
 import { useRubyStore } from "@readany/core/stores/ruby-store";
+import { createStylusAnnotation } from "@readany/core/reader";
 import { splitNarrationText } from "@readany/core/tts";
 import type { CitationPart, HighlightColor } from "@readany/core/types";
 import { eventBus } from "@readany/core/utils/event-bus";
@@ -57,6 +58,8 @@ import { ReaderToolbar } from "./ReaderToolbar";
 import { ResizeHandle } from "./ResizeHandle";
 import { SearchBar } from "./SearchBar";
 import { SelectionPopover } from "./SelectionPopover";
+import { StylusAnnotationOverlay } from "./StylusAnnotationOverlay";
+import type { StylusAnnotationDraft } from "./StylusAnnotationOverlay";
 import { TOCPanel } from "./TOCPanel";
 import { TTSPage } from "./TTSPage";
 import { TranslationPopover } from "./TranslationPopover";
@@ -545,6 +548,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
 
   const highlights = useAnnotationStore((s) => s.highlights);
   const bookmarks = useAnnotationStore((s) => s.bookmarks);
+  const addHighlight = useAnnotationStore((s) => s.addHighlight);
   const loadAnnotations = useAnnotationStore((s) => s.loadAnnotations);
 
   const isBookmarked = bookmarks.some(
@@ -805,6 +809,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   const [tocItems, setTocItems] = useState<TOCItem[]>([]);
   const [showSearch, setShowSearch] = useState(false);
   const [showToc, setShowToc] = useState(false);
+  const [showStylusAnnotation, setShowStylusAnnotation] = useState(false);
   const [showTranslation, setShowTranslation] = useState(false);
   const [translationText, setTranslationText] = useState("");
   const [translationPos, setTranslationPos] = useState({ x: 0, y: 0 });
@@ -1706,6 +1711,36 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
     }
     setSelection(null);
   }, [selection, bookId, highlights, readerTab?.chapterTitle]);
+
+  const handleToggleStylusAnnotation = useCallback(() => {
+    setSelection(null);
+    setShowStylusAnnotation((isActive) => !isActive);
+  }, []);
+
+  const handleSaveStylusAnnotation = useCallback(
+    ({ comment, imageDataUrl }: StylusAnnotationDraft) => {
+      const cfi = readerTab?.currentCfi;
+      if (!cfi) {
+        toast.error(t("reader.stylusSaveFailed"));
+        return;
+      }
+
+      addHighlight(
+        createStylusAnnotation({
+          id: crypto.randomUUID(),
+          bookId,
+          cfi,
+          chapterTitle: readerTab.chapterTitle || undefined,
+          comment,
+          imageDataUrl,
+          label: t("reader.stylusAnnotation"),
+        }),
+      );
+      setShowStylusAnnotation(false);
+      toast.success(t("reader.stylusSaved"));
+    },
+    [addHighlight, bookId, readerTab, t],
+  );
 
   const handleCopy = useCallback(() => {
     if (selection?.text) navigator.clipboard.writeText(selection.text);
@@ -3056,6 +3091,13 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
               </div>
             ) : null}
 
+            <StylusAnnotationOverlay
+              active={showStylusAnnotation}
+              chapterTitle={readerTab?.chapterTitle || undefined}
+              onCancel={() => setShowStylusAnnotation(false)}
+              onSave={handleSaveStylusAnnotation}
+            />
+
             {/* Error state */}
             {error && !isLoading && (
               <div className="absolute inset-0 flex items-center justify-center bg-background">
@@ -3157,6 +3199,8 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
             onGoToChapter={handleGoToChapter}
             onToggleSearch={handleToggleSearch}
             onToggleToc={handleToggleToc}
+            isStylusMode={showStylusAnnotation}
+            onToggleStylus={handleToggleStylusAnnotation}
             onToggleSettings={handleToggleSettings}
             onToggleChat={handleToggleChat}
             onToggleTTS={handleToggleTTS}

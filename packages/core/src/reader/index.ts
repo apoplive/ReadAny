@@ -29,6 +29,12 @@ export type { SessionEvent, SessionDetector } from "./session-detector";
 export { createSelectionNoteMutation } from "./selection-note";
 export type { SelectionNoteMutation, SelectionNoteMutationInput } from "./selection-note";
 export {
+  STYLUS_ANNOTATION_COLOR,
+  buildStylusNoteContent,
+  createStylusAnnotation,
+} from "./stylus-annotation";
+export type { StylusAnnotationInput } from "./stylus-annotation";
+export {
   compareAnnotationPosition,
   compareCfiPosition,
   sortAnnotationsByPosition,

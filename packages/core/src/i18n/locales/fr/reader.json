@@ -75,7 +75,19 @@
     "returnToOriginal": "Revenir à la position d'avant la recherche ?",
     "searchComplete": "Recherche terminée",
     "unknownBook": "Livre sans titre",
-    "viewNote": "Voir la note"
+    "viewNote": "Voir la note",
+    "stylusAnnotation": "Annotation manuscrite",
+    "stylusHint": "Utilisez un stylet ou un pointeur pour dessiner sur la page",
+    "stylusColor": "Couleur du stylet",
+    "stylusWidth": "Épaisseur du stylet",
+    "stylusUndo": "Annuler le trait",
+    "stylusClear": "Effacer le dessin",
+    "stylusCancel": "Annuler le dessin",
+    "stylusCommentPlaceholder": "Ajouter une note (facultatif)",
+    "stylusSave": "Enregistrer comme note",
+    "stylusSaved": "Note manuscrite enregistrée",
+    "stylusSaveFailed": "Impossible de déterminer la page actuelle",
+    "stylusExportFailed": "Impossible d'exporter le dessin sous forme d'image"
   },
   "bookmarks": {
     "title": "Signets",

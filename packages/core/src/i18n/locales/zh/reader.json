@@ -79,7 +79,19 @@
     "returnToOriginal": "是否返回搜索前的位置？",
     "searchComplete": "搜索完成",
     "unknownBook": "未命名书籍",
-    "viewNote": "查看笔记"
+    "viewNote": "查看笔记",
+    "stylusAnnotation": "手写批注",
+    "stylusHint": "使用触控笔或指针在页面上画线",
+    "stylusColor": "画笔颜色",
+    "stylusWidth": "画笔粗细",
+    "stylusUndo": "撤销笔画",
+    "stylusClear": "清除画线",
+    "stylusCancel": "取消画线",
+    "stylusCommentPlaceholder": "添加批注（可选）",
+    "stylusSave": "保存为笔记",
+    "stylusSaved": "手写笔记已保存",
+    "stylusSaveFailed": "无法取得当前页面",
+    "stylusExportFailed": "无法将画线导出为图片"
   },
   "bookmarks": {
     "title": "书签",

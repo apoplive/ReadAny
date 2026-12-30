@@ -75,7 +75,19 @@
     "returnToOriginal": "検索前の位置に戻りますか？",
     "searchComplete": "検索完了",
     "unknownBook": "無題の本",
-    "viewNote": "ノートを表示"
+    "viewNote": "ノートを表示",
+    "stylusAnnotation": "手書き注釈",
+    "stylusHint": "スタイラスまたはポインターでページに描画できます",
+    "stylusColor": "ペンの色",
+    "stylusWidth": "ペンの太さ",
+    "stylusUndo": "線を元に戻す",
+    "stylusClear": "描画を消去",
+    "stylusCancel": "描画をキャンセル",
+    "stylusCommentPlaceholder": "ノートを追加（任意）",
+    "stylusSave": "ノートとして保存",
+    "stylusSaved": "手書きノートを保存しました",
+    "stylusSaveFailed": "現在のページを特定できません",
+    "stylusExportFailed": "描画を画像として書き出せません"
   },
   "bookmarks": {
     "title": "ブックマーク",

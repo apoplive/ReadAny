@@ -79,7 +79,19 @@
     "returnToOriginal": "Return to the position before search?",
     "searchComplete": "Search complete",
     "unknownBook": "Untitled book",
-    "viewNote": "View note"
+    "viewNote": "View note",
+    "stylusAnnotation": "Handwritten annotation",
+    "stylusHint": "Use a stylus or pointer to draw on the page",
+    "stylusColor": "Pen color",
+    "stylusWidth": "Pen width",
+    "stylusUndo": "Undo stroke",
+    "stylusClear": "Clear drawing",
+    "stylusCancel": "Cancel drawing",
+    "stylusCommentPlaceholder": "Add a note (optional)",
+    "stylusSave": "Save as note",
+    "stylusSaved": "Handwritten note saved",
+    "stylusSaveFailed": "Unable to determine the current page",
+    "stylusExportFailed": "Unable to export the drawing as an image"
   },
   "bookmarks": {
     "title": "Bookmarks",

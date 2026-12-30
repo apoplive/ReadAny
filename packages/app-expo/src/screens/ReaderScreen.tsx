@@ -3,6 +3,7 @@ import { BookmarkRibbon } from "@/components/reader/BookmarkRibbon";
 import { ChapterTranslationSheet } from "@/components/reader/ChapterTranslationSheet";
 import { ReadingProgressSlider } from "@/components/reader/ReadingProgressSlider";
 import { SelectionPopover } from "@/components/reader/SelectionPopover";
+import { StylusAnnotationModal } from "@/components/reader/StylusAnnotationModal";
 import { TTSPage } from "@/components/reader/TTSPage";
 import { TranslationPanel } from "@/components/reader/TranslationPanel";
 import {
@@ -11,6 +12,7 @@ import {
   BotIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  EditIcon,
   HeadphonesIcon,
   LanguagesIcon,
   NotebookPenIcon,
@@ -39,7 +41,7 @@ import { readingContextService } from "@readany/core/ai/reading-context-service"
 import { runWithDbRetry } from "@readany/core/db/write-retry";
 import { useChapterTranslation } from "@readany/core/hooks";
 import { useReadingSession } from "@readany/core/hooks/use-reading-session";
-import { createSelectionNoteMutation } from "@readany/core/reader";
+import { createSelectionNoteMutation, createStylusAnnotation } from "@readany/core/reader";
 import { getPlatformService } from "@readany/core/services";
 import { getCSSFontFace, useFontStore } from "@readany/core/stores";
 import type { HighlightColor, ReadSettings, TOCItem } from "@readany/core/types";
@@ -224,6 +226,7 @@ export function ReaderScreen({ route, navigation }: Props) {
   const [showSettings, setShowSettings] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [showNotebook, setShowNotebook] = useState(false);
+  const [showStylusAnnotation, setShowStylusAnnotation] = useState(false);
   const [showTranslation, setShowTranslation] = useState(false);
   const [translationText, setTranslationText] = useState("");
   const [showTTS, setShowTTS] = useState(false);
@@ -1026,6 +1029,33 @@ export function ReaderScreen({ route, navigation }: Props) {
   const handleDismissSelection = useCallback(() => {
     setSelection(null);
   }, []);
+
+  const handleSaveStylusAnnotation = useCallback(
+    (comment: string, imageBase64: string) => {
+      if (!currentCfi) {
+        Alert.alert(t("reader.stylusSaveFailed", "无法取得当前页面"));
+        return;
+      }
+      const annotation = createStylusAnnotation({
+        id: `hl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        bookId,
+        cfi: currentCfi,
+        chapterTitle: currentChapter || undefined,
+        comment,
+        imageDataUrl: `data:image/png;base64,${imageBase64}`,
+        label: t("reader.stylusAnnotation", "手写批注"),
+      });
+      addHighlight(annotation);
+      bridge.addAnnotation({
+        value: annotation.cfi,
+        type: "highlight",
+        color: annotation.color,
+        note: annotation.note,
+      });
+      setShowStylusAnnotation(false);
+    },
+    [addHighlight, bookId, bridge, currentChapter, currentCfi, t],
+  );
 
   useEffect(() => {
     setGoToCfiFn(() => bridge.goToCFI);
@@ -1850,6 +1880,16 @@ export function ReaderScreen({ route, navigation }: Props) {
               <TouchableOpacity
                 style={s.bottomDockBtn}
                 onPress={() => {
+                  setShowStylusAnnotation(true);
+                  setShowControls(false);
+                }}
+              >
+                <EditIcon size={bottomDockIconSize} color={colors.foreground} />
+                <Text style={s.bottomDockLabel}>{t("reader.stylusAnnotation", "批注")}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={s.bottomDockBtn}
+                onPress={() => {
                   setShowSearch(true);
                   setShowControls(false);
                   Animated.timing(toolbarAnim, {
@@ -2100,6 +2140,13 @@ export function ReaderScreen({ route, navigation }: Props) {
           setNoteViewHighlight({ ...highlight, note: newNote });
           setNoteViewEditing(false);
         }}
+      />
+
+      <StylusAnnotationModal
+        visible={showStylusAnnotation}
+        chapterTitle={currentChapter}
+        onClose={() => setShowStylusAnnotation(false)}
+        onSave={handleSaveStylusAnnotation}
       />
 
       {/* ─── Translation Panel ─── */}
