@@ -57,7 +57,10 @@
     "./events/*": "./src/events/*.ts",
     "./feedback": "./src/feedback/index.ts",
     "./feedback/*": "./src/feedback/*.ts",
-    "./import/calibre-web-client": "./src/import/calibre-web-client.ts"
+    "./import/calibre-web-client": "./src/import/calibre-web-client.ts",
+    "./import/opds-client": "./src/import/opds-client.ts",
+    "./import/light-novel-source": "./src/import/light-novel-source.ts",
+    "./import/book-source": "./src/import/book-source.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.712.0",

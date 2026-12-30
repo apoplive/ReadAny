@@ -408,12 +408,22 @@ export class ExpoPlatformService implements IPlatformService {
             textResponse = typeof xhr.responseText === "string" ? xhr.responseText : "";
           }
 
+          const responseHeaders = new Headers();
+          for (const line of xhr.getAllResponseHeaders().split(/\r?\n/)) {
+            const separator = line.indexOf(":");
+            if (separator <= 0) continue;
+            responseHeaders.append(
+              line.slice(0, separator).trim(),
+              line.slice(separator + 1).trim(),
+            );
+          }
+
           // Create a Response-like object
           const response = {
             status: xhr.status,
             statusText: xhr.statusText,
             ok: xhr.status >= 200 && xhr.status < 300,
-            headers: new Headers(),
+            headers: responseHeaders,
             text: async () => {
               if (responseType !== "arraybuffer") {
                 return textResponse;

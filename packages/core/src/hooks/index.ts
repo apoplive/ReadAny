@@ -5,6 +5,10 @@ export { useDebounce } from "./use-debounce";
 export { useDrag } from "./use-drag";
 export { useThrottledValue, useThrottledCallback, useStreamingText } from "./use-throttled-value";
 export { useKeyboard } from "./use-keyboard";
+export {
+  useBookSourceBrowser,
+  type UseBookSourceBrowserResult,
+} from "./use-book-source-browser";
 export { useTranslator, type UseTranslatorOptions } from "./useTranslator";
 export {
   useChapterTranslation,

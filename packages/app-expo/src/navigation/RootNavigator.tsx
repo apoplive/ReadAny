@@ -9,6 +9,10 @@ import RssFeedsScreen from "@/screens/RssFeedsScreen";
 import SkillsScreen from "@/screens/SkillsScreen";
 import StatsScreen from "@/screens/StatsScreen";
 import { CalibreImportBrowserScreen } from "@/screens/library/CalibreImportBrowserScreen";
+import {
+  LightNovelImportBrowserScreen,
+  OpdsImportBrowserScreen,
+} from "@/screens/library/OpdsImportBrowserScreen";
 import { WebDavImportBrowserScreen } from "@/screens/library/WebDavImportBrowserScreen";
 import AISettingsScreen from "@/screens/settings/AISettingsScreen";
 import AboutScreen from "@/screens/settings/AboutScreen";
@@ -51,6 +55,8 @@ export type RootStackParamList = {
   RssFeeds: undefined;
   WebDavImportBrowser: { source: WebDavImportSource };
   CalibreImportBrowser: { address: string; username: string; password: string };
+  OpdsImportBrowser: undefined;
+  LightNovelImportBrowser: undefined;
 };
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -135,6 +141,16 @@ export function RootNavigator() {
             <Stack.Screen
               name="CalibreImportBrowser"
               component={CalibreImportBrowserScreen}
+              options={{ animation: "slide_from_right" }}
+            />
+            <Stack.Screen
+              name="OpdsImportBrowser"
+              component={OpdsImportBrowserScreen}
+              options={{ animation: "slide_from_right" }}
+            />
+            <Stack.Screen
+              name="LightNovelImportBrowser"
+              component={LightNovelImportBrowserScreen}
               options={{ animation: "slide_from_right" }}
             />
             <Stack.Screen

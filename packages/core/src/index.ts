@@ -33,6 +33,36 @@ export { default as i18n, initI18nLanguage, changeAndPersistLanguage } from "./i
 // Import services
 export { WebDavImportService } from "./import/webdav-import-service";
 export {
+  BookSourceError,
+  createCalibreWebSourceAdapter,
+  createOpdsSourceAdapter,
+  toBookSourceError,
+} from "./import/book-source";
+export type {
+  BookSourceAdapter,
+  BookSourceBook,
+  BookSourceDownload,
+  BookSourceErrorReason,
+  BookSourceLink,
+  BookSourcePage,
+} from "./import/book-source";
+export {
+  OPDS_PRESETS,
+  OpdsClient,
+  OpdsError,
+  downloadBookFromUrl,
+} from "./import/opds-client";
+export type {
+  BookFormat,
+  DownloadedBook,
+  OpdsAcquisition,
+  OpdsBook,
+  OpdsErrorReason,
+  OpdsNavigationLink,
+  OpdsPage,
+  OpdsPreset,
+} from "./import/opds-client";
+export {
   createEmptyImportBooksResult,
   createImportDuplicateIndex,
   findDuplicateBookByHash,

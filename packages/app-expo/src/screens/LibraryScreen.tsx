@@ -45,7 +45,6 @@ import {
   getPlatformService,
 } from "@readany/core";
 import { setFallbackContentProvider } from "@readany/core/ai";
-import type { CalibreWebClient } from "@readany/core/import/calibre-web-client";
 import { onLibraryChanged } from "@readany/core/events/library-events";
 import { useSyncStore } from "@readany/core/stores";
 import { SYNC_SECRET_KEYS } from "@readany/core/sync/sync-backend";
@@ -433,7 +432,8 @@ export function LibraryScreen() {
       const message = err instanceof Error ? err.message : String(err);
       if (!message.includes("Different document picking in progress")) {
         console.error("Import failed:", err);
-        const stack = err instanceof Error ? (err.stack ?? "").split("\n").slice(0, 6).join("\n") : "";
+        const stack =
+          err instanceof Error ? (err.stack ?? "").split("\n").slice(0, 6).join("\n") : "";
         Alert.alert("DEBUG 导入错误", `${message}\n\n${trail.join(" > ")}\n\n${stack}`);
       }
     } finally {
@@ -563,8 +563,18 @@ export function LibraryScreen() {
     setCalibreConnectOpen(true);
   }, []);
 
+  const handleOpenOpds = useCallback(() => {
+    setSourceSheetOpen(false);
+    nav.navigate("OpdsImportBrowser");
+  }, [nav]);
+
+  const handleOpenLightNovel = useCallback(() => {
+    setSourceSheetOpen(false);
+    nav.navigate("LightNovelImportBrowser");
+  }, [nav]);
+
   const handleCalibreConnected = useCallback(
-    (_client: CalibreWebClient, credentials: { address: string; username: string; password: string }) => {
+    (credentials: { address: string; username: string; password: string }) => {
       setCalibreConnectOpen(false);
       nav.navigate("CalibreImportBrowser", {
         address: credentials.address,
@@ -1197,6 +1207,8 @@ export function LibraryScreen() {
         onPickSavedWebDav={() => void handleOpenSavedWebDav()}
         onPickTemporaryWebDav={handleOpenTemporaryWebDav}
         onPickCalibreWeb={handleOpenCalibreWeb}
+        onPickOpds={handleOpenOpds}
+        onPickLightNovel={handleOpenLightNovel}
       />
       <WebDavConnectSheet
         visible={temporaryWebDavOpen}

@@ -1,6 +1,11 @@
-import { CalibreWebClient, CalibreWebError } from "@readany/core/import/calibre-web-client";
 import { useResponsiveLayout } from "@/hooks/use-responsive-layout";
 import { fontSize, fontWeight, radius, useColors, withOpacity } from "@/styles/theme";
+import {
+  type BookSourceErrorReason,
+  createCalibreWebSourceAdapter,
+  toBookSourceError,
+} from "@readany/core/import/book-source";
+import { getPlatformService } from "@readany/core/services";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -17,7 +22,6 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { getPlatformService } from "@readany/core/services";
 
 const CALIBRE_IMPORT_TEMPORARY_CONFIG_KEY = "readany.calibre.temporary.config";
 const CALIBRE_IMPORT_TEMPORARY_SECRET_KEY = "readany.calibre.temporary.secret";
@@ -36,14 +40,10 @@ interface PersistedCalibreInput {
 interface CalibreConnectSheetProps {
   visible: boolean;
   onClose: () => void;
-  onConnected: (client: CalibreWebClient, credentials: StoredCalibreInput) => void;
+  onConnected: (credentials: StoredCalibreInput) => void;
 }
 
-export function CalibreConnectSheet({
-  visible,
-  onClose,
-  onConnected,
-}: CalibreConnectSheetProps) {
+export function CalibreConnectSheet({ visible, onClose, onConnected }: CalibreConnectSheetProps) {
   const { t } = useTranslation();
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -224,7 +224,7 @@ export function CalibreConnectSheet({
     [canSubmit, colors, insets.bottom],
   );
 
-  const messageForReason = (reason: CalibreWebError["reason"]): string => {
+  const messageForReason = (reason: BookSourceErrorReason): string => {
     switch (reason) {
       case "url":
         return t("library.calibre.invalidUrl", "请输入有效的 calibre-web 服务器地址。");
@@ -241,6 +241,8 @@ export function CalibreConnectSheet({
         return t("library.calibre.badLink", "链接不属于此服务器。");
       case "download":
         return t("library.calibre.badDownload", "服务器没有返回 EPUB 文件。");
+      case "size":
+        return t("library.opds.tooLarge", "文件超过 300 MB，无法通过应用直接导入。");
       default:
         return t("library.calibre.requestFailed", "请求失败，请检查服务器地址和连接。");
     }
@@ -253,8 +255,8 @@ export function CalibreConnectSheet({
     try {
       const trimmedAddress = address.trim();
       const trimmedUsername = username.trim();
-      const client = new CalibreWebClient(trimmedAddress, trimmedUsername, password);
-      await client.connect();
+      const adapter = createCalibreWebSourceAdapter(trimmedAddress, trimmedUsername, password);
+      await adapter.page(adapter.defaultHref);
       try {
         const platform = getPlatformService();
         await Promise.all([
@@ -270,19 +272,13 @@ export function CalibreConnectSheet({
       } catch (err) {
         console.warn("[import] failed to persist calibre-web input", err);
       }
-      onConnected(client, {
+      onConnected({
         address: trimmedAddress,
         username: trimmedUsername,
         password,
       });
     } catch (err) {
-      setError(
-        err instanceof CalibreWebError
-          ? messageForReason(err.reason)
-          : err instanceof Error
-            ? err.message
-            : String(err),
-      );
+      setError(messageForReason(toBookSourceError(err).reason));
     } finally {
       setSubmitting(false);
     }
@@ -366,10 +362,7 @@ export function CalibreConnectSheet({
                 {insecure ? (
                   <View style={s.warningBox}>
                     <Text style={s.warningText}>
-                      {t(
-                        "library.calibre.insecure",
-                        "HTTP 连接不会加密账号凭据，建议使用 HTTPS。",
-                      )}
+                      {t("library.calibre.insecure", "HTTP 连接不会加密账号凭据，建议使用 HTTPS。")}
                     </Text>
                   </View>
                 ) : null}

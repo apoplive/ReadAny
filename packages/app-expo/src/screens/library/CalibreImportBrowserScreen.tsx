@@ -1,5 +1,3 @@
-import type { RootStackParamList } from "@/navigation/RootNavigator";
-import { useLibraryStore } from "@/stores/library-store";
 import {
   BookOpenIcon,
   ChevronLeftIcon,
@@ -9,25 +7,25 @@ import {
   SearchIcon,
 } from "@/components/ui/Icon";
 import { useResponsiveLayout } from "@/hooks/use-responsive-layout";
+import { resolveMobileBookPath } from "@/lib/rag/auto-vectorize-book";
+import type { RootStackParamList } from "@/navigation/RootNavigator";
+import { useLibraryStore } from "@/stores/library-store";
+import { fontSize, fontWeight, radius, useColors, useTheme, withOpacity } from "@/styles/theme";
+import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import {
-  fontSize,
-  fontWeight,
-  radius,
-  useColors,
-  useTheme,
-  withOpacity,
-} from "@/styles/theme";
-import {
+  type ImportBooksResult,
   createImportDuplicateIndex,
   findLikelyDuplicateBook,
-  type ImportBooksResult,
 } from "@readany/core";
+import { useBookSourceBrowser } from "@readany/core/hooks";
 import {
-  type CalibreBook,
-  CalibreWebClient,
-  CalibreWebError,
-} from "@readany/core/import/calibre-web-client";
-import type { NativeStackScreenProps } from "@react-navigation/native-stack";
+  type BookSourceBook,
+  BookSourceError,
+  type BookSourceErrorReason,
+  createCalibreWebSourceAdapter,
+  toBookSourceError,
+} from "@readany/core/import/book-source";
+import { getPlatformService } from "@readany/core/services";
 import { File, Paths } from "expo-file-system";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -49,7 +47,10 @@ function sanitizeFilename(name: string): string {
   return name.replace(/[\\/:*?"<>|\[\]{}#%&]/g, "_").trim() || `book-${Date.now()}`;
 }
 
-function createTempImportFile(bytes: Uint8Array, originalName: string): { uri: string; name: string } {
+function createTempImportFile(
+  bytes: Uint8Array,
+  originalName: string,
+): { uri: string; name: string } {
   const safeName = sanitizeFilename(originalName);
   const file = new File(Paths.cache, `readany-calibre-${Date.now()}-${safeName}`);
   if (file.exists) {
@@ -78,21 +79,32 @@ export function CalibreImportBrowserScreen({ navigation, route }: Props) {
   const { address, username, password } = route.params;
   const importBooks = useLibraryStore((state) => state.importBooks);
   const books = useLibraryStore((state) => state.books);
-  const client = useMemo(
-    () => new CalibreWebClient(address, username, password),
+  const adapter = useMemo(
+    () => createCalibreWebSourceAdapter(address, username, password),
     [address, username, password],
   );
   const duplicateIndex = useMemo(() => createImportDuplicateIndex(books), [books]);
 
-  const [entries, setEntries] = useState<CalibreBook[]>([]);
-  const [nextHref, setNextHref] = useState<string | undefined>(undefined);
   const [search, setSearch] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
-  const [paging, setPaging] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
+  const [showUploads, setShowUploads] = useState(false);
+  const [uploadingId, setUploadingId] = useState<string | null>(null);
+  const [uploadedIds, setUploadedIds] = useState<Set<string>>(new Set());
+  const {
+    page,
+    busy: browserBusy,
+    errorReason,
+    connect,
+    search: searchSource,
+    next: nextPage,
+    download,
+    clearError,
+  } = useBookSourceBrowser();
+  const entries: BookSourceBook[] = page?.books ?? [];
 
   const s = useMemo(
     () =>
@@ -175,6 +187,11 @@ export function CalibreImportBrowserScreen({ navigation, route }: Props) {
           justifyContent: "space-between",
           alignItems: "center",
           paddingVertical: 12,
+        },
+        summaryActions: {
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 8,
         },
         summaryText: {
           fontSize: fontSize.sm,
@@ -378,7 +395,7 @@ export function CalibreImportBrowserScreen({ navigation, route }: Props) {
   );
 
   const messageForReason = useCallback(
-    (reason: CalibreWebError["reason"]): string => {
+    (reason: BookSourceErrorReason): string => {
       switch (reason) {
         case "url":
           return t("library.calibre.invalidUrl", "请输入有效的 calibre-web 服务器地址。");
@@ -395,6 +412,13 @@ export function CalibreImportBrowserScreen({ navigation, route }: Props) {
           return t("library.calibre.badLink", "链接不属于此服务器。");
         case "download":
           return t("library.calibre.badDownload", "服务器没有返回 EPUB 文件。");
+        case "upload":
+          return t(
+            "library.calibre.uploadFailed",
+            "服务器拒绝了上传，请检查文件格式和账号上传权限。",
+          );
+        case "size":
+          return t("library.opds.tooLarge", "文件超过 300 MB，无法通过应用直接导入。");
         default:
           return t("library.calibre.requestFailed", "请求失败，请检查服务器地址和连接。");
       }
@@ -403,33 +427,20 @@ export function CalibreImportBrowserScreen({ navigation, route }: Props) {
   );
 
   const describeError = useCallback(
-    (err: unknown): string =>
-      err instanceof CalibreWebError
-        ? messageForReason(err.reason)
-        : err instanceof Error
-          ? err.message
-          : String(err),
+    (err: unknown): string => messageForReason(toBookSourceError(err).reason),
     [messageForReason],
   );
-
-  const applyPage = useCallback((next: { books: CalibreBook[]; next?: string }) => {
-    setEntries(next.books);
-    setNextHref(next.next);
-    setSelectedIds((current) => current.filter((id) => next.books.some((book) => book.id === id)));
-  }, []);
 
   const loadInitial = useCallback(async () => {
     setLoading(true);
     setError(null);
+    clearError();
     try {
-      const page = await client.connect();
-      applyPage(page);
-    } catch (err) {
-      setError(describeError(err));
+      await connect(adapter);
     } finally {
       setLoading(false);
     }
-  }, [applyPage, client, describeError]);
+  }, [adapter, clearError, connect]);
 
   useEffect(() => {
     void loadInitial();
@@ -439,31 +450,21 @@ export function CalibreImportBrowserScreen({ navigation, route }: Props) {
     async (query: string) => {
       setLoading(true);
       setError(null);
+      clearError();
       try {
-        const page = await client.search(query);
-        applyPage(page);
-      } catch (err) {
-        setError(describeError(err));
+        await searchSource(query);
       } finally {
         setLoading(false);
       }
     },
-    [applyPage, client, describeError],
+    [clearError, searchSource],
   );
 
   const handleNextPage = useCallback(async () => {
-    if (!nextHref) return;
-    setPaging(true);
     setError(null);
-    try {
-      const page = await client.page(nextHref);
-      applyPage(page);
-    } catch (err) {
-      setError(describeError(err));
-    } finally {
-      setPaging(false);
-    }
-  }, [applyPage, client, describeError, nextHref]);
+    clearError();
+    await nextPage();
+  }, [clearError, nextPage]);
 
   const visibleEntries = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -488,15 +489,20 @@ export function CalibreImportBrowserScreen({ navigation, route }: Props) {
   }, []);
 
   const runImport = useCallback(
-    async (targets: CalibreBook[]) => {
+    async (targets: BookSourceBook[]) => {
       if (targets.length === 0) return;
       setImporting(true);
+      setError(null);
+      clearError();
       const tempFiles: Array<{ uri: string; name?: string }> = [];
       try {
         for (const book of targets) {
           setDownloadingId(book.id);
-          const bytes = await client.download(book);
-          tempFiles.push(createTempImportFile(bytes, `${book.title}.epub`));
+          const item = book.downloads[0];
+          if (!item) throw new BookSourceError("download");
+          const downloaded = await download(book, item);
+          if (!downloaded) throw new BookSourceError("download");
+          tempFiles.push(createTempImportFile(downloaded.bytes, downloaded.filename));
         }
         setDownloadingId(null);
         const result = await importBooks(tempFiles);
@@ -526,10 +532,10 @@ export function CalibreImportBrowserScreen({ navigation, route }: Props) {
         }
       }
     },
-    [client, describeError, importBooks, navigation, t],
+    [clearError, describeError, download, importBooks, navigation, t],
   );
 
-  const handleImportBook = (book: CalibreBook) => {
+  const handleImportBook = (book: BookSourceBook) => {
     void runImport([book]);
   };
 
@@ -538,16 +544,86 @@ export function CalibreImportBrowserScreen({ navigation, route }: Props) {
     void runImport(targets);
   };
 
-  const busy = importing || paging || downloadingId !== null;
+  const handleUpload = async (book: (typeof books)[number]) => {
+    if (!adapter.upload || uploadingId) return;
+    setUploadingId(book.id);
+    setError(null);
+    try {
+      const path = await resolveMobileBookPath(book.filePath);
+      const bytes = await getPlatformService().readFile(path);
+      await adapter.upload({
+        bytes,
+        filename: `${book.meta.title || book.id}.${book.format}`,
+        format: book.format,
+      });
+      setUploadedIds((current) => new Set(current).add(book.id));
+      Alert.alert(
+        t("common.success", "成功！"),
+        t("library.calibre.uploadedOne", "已上传到 calibre-web"),
+      );
+    } catch (err) {
+      Alert.alert(t("common.failed", "失败"), describeError(err));
+    } finally {
+      setUploadingId(null);
+    }
+  };
+
+  const busy =
+    importing || browserBusy || downloadingId !== null || uploadingId !== null || loading;
+  const displayedError = error || (errorReason ? messageForReason(errorReason) : null);
 
   const renderState = () => {
+    if (showUploads) {
+      return (
+        <FlatList
+          data={books}
+          keyExtractor={(book) => book.id}
+          contentContainerStyle={s.listContent}
+          ListEmptyComponent={
+            <View style={s.stateWrap}>
+              <LibraryIcon size={28} color={colors.mutedForeground} />
+              <Text style={s.stateTitle}>{t("library.calibre.noLocalBooks", "本地书库为空")}</Text>
+            </View>
+          }
+          renderItem={({ item: book }) => (
+            <View style={s.entryCard}>
+              <View style={s.entryIconWrap}>
+                <BookOpenIcon size={18} color={colors.primary} />
+              </View>
+              <View style={s.entryText}>
+                <Text style={s.entryTitle} numberOfLines={1}>
+                  {book.meta.title}
+                </Text>
+                <Text style={s.entryMeta} numberOfLines={1}>
+                  {book.meta.author || t("library.calibre.unknownAuthor", "未知作者")} ·{" "}
+                  {book.format.toUpperCase()}
+                </Text>
+              </View>
+              <TouchableOpacity
+                style={[s.importBtn, (busy || uploadedIds.has(book.id)) && s.importBtnDisabled]}
+                onPress={() => void handleUpload(book)}
+                disabled={busy || uploadedIds.has(book.id)}
+              >
+                {uploadingId === book.id ? (
+                  <Loader2Icon size={14} color={colors.primaryForeground} />
+                ) : null}
+                <Text style={s.importBtnText}>
+                  {uploadedIds.has(book.id)
+                    ? t("library.calibre.uploaded", "已上传")
+                    : t("library.calibre.upload", "上传")}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          )}
+        />
+      );
+    }
+
     if (loading) {
       return (
         <View style={s.stateWrap}>
           <ActivityIndicator size="large" color={colors.primary} />
-          <Text style={s.stateTitle}>
-            {t("library.calibre.loading", "正在读取远程书库...")}
-          </Text>
+          <Text style={s.stateTitle}>{t("library.calibre.loading", "正在读取远程书库...")}</Text>
           <Text style={s.stateDesc}>
             {t("library.calibre.description", "浏览远程书库并导入 EPUB，不会更改现有同步设置。")}
           </Text>
@@ -555,12 +631,12 @@ export function CalibreImportBrowserScreen({ navigation, route }: Props) {
       );
     }
 
-    if (error) {
+    if (displayedError) {
       return (
         <View style={s.stateWrap}>
           <GlobeIcon size={28} color={colors.destructive} />
           <Text style={s.stateTitle}>{t("library.calibre.loadFailed", "读取书库失败")}</Text>
-          <Text style={s.stateDesc}>{error}</Text>
+          <Text style={s.stateDesc}>{displayedError}</Text>
           <TouchableOpacity style={s.retryBtn} onPress={() => void loadInitial()}>
             <Text style={s.retryBtnText}>{t("common.retry", "重试")}</Text>
           </TouchableOpacity>
@@ -612,9 +688,7 @@ export function CalibreImportBrowserScreen({ navigation, route }: Props) {
                   </Text>
                   {likelyDuplicate ? (
                     <View style={s.badge}>
-                      <Text style={s.badgeText}>
-                        {t("library.calibre.added", "已在书库中")}
-                      </Text>
+                      <Text style={s.badgeText}>{t("library.calibre.added", "已在书库中")}</Text>
                     </View>
                   ) : null}
                 </View>
@@ -628,9 +702,7 @@ export function CalibreImportBrowserScreen({ navigation, route }: Props) {
                 activeOpacity={0.85}
                 disabled={busy || selected}
               >
-                {rowBusy ? (
-                  <Loader2Icon size={14} color={colors.primaryForeground} />
-                ) : null}
+                {rowBusy ? <Loader2Icon size={14} color={colors.primaryForeground} /> : null}
                 <Text style={s.importBtnText}>
                   {selected
                     ? t("library.calibre.deselect", "已选")
@@ -644,22 +716,25 @@ export function CalibreImportBrowserScreen({ navigation, route }: Props) {
     );
   };
 
-  const footerTitle =
-    importing
-      ? t("library.calibre.importing", "正在导入…")
-      : selectedCount > 0
-        ? t("library.calibre.selectedCount", {
-            defaultValue: "已选 {{count}} 本",
-            count: selectedCount,
-          })
-        : t("library.calibre.ready", "挑几本书带进当前书架");
+  const footerTitle = importing
+    ? t("library.calibre.importing", "正在导入…")
+    : selectedCount > 0
+      ? t("library.calibre.selectedCount", {
+          defaultValue: "已选 {{count}} 本",
+          count: selectedCount,
+        })
+      : t("library.calibre.ready", "挑几本书带进当前书架");
 
   return (
     <SafeAreaView style={s.container}>
       <View style={s.header}>
         <View style={s.headerInner}>
           <View style={s.headerRow}>
-            <TouchableOpacity style={s.navBtn} onPress={() => navigation.goBack()} activeOpacity={0.8}>
+            <TouchableOpacity
+              style={s.navBtn}
+              onPress={() => navigation.goBack()}
+              activeOpacity={0.8}
+            >
               <ChevronLeftIcon size={18} color={colors.foreground} />
             </TouchableOpacity>
             <View style={s.headerText}>
@@ -689,26 +764,43 @@ export function CalibreImportBrowserScreen({ navigation, route }: Props) {
 
       <View style={s.content}>
         <View style={s.contentInner}>
-          {!loading && !error ? (
+          {!loading && !displayedError ? (
             <View style={s.summaryRow}>
               <Text style={s.summaryText}>
-                {t("library.calibre.summary", {
-                  defaultValue: "当前页 {{count}} 本可导入",
-                  count: visibleEntries.length,
-                })}
+                {showUploads
+                  ? t("library.calibre.localSummary", {
+                      defaultValue: "本地书库 {{count}} 本",
+                      count: books.length,
+                    })
+                  : t("library.calibre.summary", {
+                      defaultValue: "当前页 {{count}} 本可导入",
+                      count: visibleEntries.length,
+                    })}
               </Text>
-              {nextHref ? (
+              <View style={s.summaryActions}>
                 <TouchableOpacity
                   style={s.secondaryAction}
-                  onPress={() => void handleNextPage()}
+                  onPress={() => setShowUploads((value) => !value)}
                   activeOpacity={0.85}
                   disabled={busy}
                 >
                   <Text style={s.secondaryActionText}>
-                    {t("library.calibre.next", "下一页")}
+                    {showUploads
+                      ? t("library.calibre.backToRemote", "返回远端")
+                      : t("library.calibre.showUploads", "上传本地")}
                   </Text>
                 </TouchableOpacity>
-              ) : null}
+                {!showUploads && page?.next ? (
+                  <TouchableOpacity
+                    style={s.secondaryAction}
+                    onPress={() => void handleNextPage()}
+                    activeOpacity={0.85}
+                    disabled={busy}
+                  >
+                    <Text style={s.secondaryActionText}>{t("library.calibre.next", "下一页")}</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
             </View>
           ) : null}
           {renderState()}
@@ -732,7 +824,9 @@ export function CalibreImportBrowserScreen({ navigation, route }: Props) {
                   activeOpacity={0.85}
                   disabled={busy}
                 >
-                  <Text style={s.footerGhostText}>{t("library.calibre.clearSelection", "清空")}</Text>
+                  <Text style={s.footerGhostText}>
+                    {t("library.calibre.clearSelection", "清空")}
+                  </Text>
                 </TouchableOpacity>
               ) : null}
               <TouchableOpacity
