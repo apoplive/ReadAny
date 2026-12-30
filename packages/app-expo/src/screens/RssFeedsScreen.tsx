@@ -1,5 +1,6 @@
 import { ChevronLeftIcon, ChevronRightIcon, PlusIcon, RefreshCwIcon, Trash2Icon } from "@/components/ui/Icon";
 import { useResponsiveLayout } from "@/hooks/use-responsive-layout";
+import { useLibraryStore } from "@/stores/library-store";
 import { fontSize, fontWeight, radius, spacing, useColors } from "@/styles/theme";
 import {
   type RssArticle,
@@ -55,6 +56,13 @@ function formatRelativeTime(timestamp: number): string {
 
 export default function RssFeedsScreen() {
   const { t } = useTranslation();
+  const loadLibraryBooks = useLibraryStore((st) => st.loadBooks);
+  const loadLibraryGroups = useLibraryStore((st) => st.loadGroups);
+  // Fetching feeds creates the RSS group and its books; refresh the library so
+  // they show up without an app restart.
+  const refreshLibrary = useCallback(async () => {
+    await Promise.all([loadLibraryBooks(), loadLibraryGroups()]).catch(() => undefined);
+  }, [loadLibraryBooks, loadLibraryGroups]);
   const colors = useColors();
   const layout = useResponsiveLayout();
   const nav = useNavigation<Nav>();
@@ -125,7 +133,10 @@ export default function RssFeedsScreen() {
       setAddFullText(true);
       await loadFeeds();
       // Kick off an initial fetch in the background so the feed isn't empty.
-      void fetchFeed(feed).then(loadFeeds).catch(() => undefined);
+      void fetchFeed(feed)
+        .then(loadFeeds)
+        .then(refreshLibrary)
+        .catch(() => undefined);
     } catch (err) {
       Alert.alert(
         t("library.rss.title"),
@@ -159,6 +170,7 @@ export default function RssFeedsScreen() {
     try {
       const results = await fetchAllFeeds();
       await loadFeeds();
+      await refreshLibrary();
       summarizeResult(results);
     } catch (err) {
       Alert.alert(t("library.rss.title"), err instanceof Error ? err.message : String(err));
@@ -173,6 +185,7 @@ export default function RssFeedsScreen() {
       try {
         const result = await fetchFeed(feed);
         await loadFeeds();
+        await refreshLibrary();
         if (result.error) {
           Alert.alert(t("library.rss.title"), t("library.rss.feedError", { error: result.error }));
         } else {

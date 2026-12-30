@@ -9,6 +9,7 @@ import { useCallback } from "react";
 
 export function useAutoSync() {
   const loadBooks = useLibraryStore((s) => s.loadBooks);
+  const loadGroups = useLibraryStore((s) => s.loadGroups);
 
   const onSyncComplete = useCallback(async () => {
     await loadBooks();
@@ -17,6 +18,12 @@ export function useAutoSync() {
     }).catch((err) => console.warn("[Sync] Failed to repair missing covers:", err));
   }, [loadBooks]);
 
+  // Background RSS fetch can create the RSS group and new books; refresh the
+  // library so they appear without a manual reload.
+  const onRssComplete = useCallback(async () => {
+    await Promise.all([loadBooks(), loadGroups()]).catch(() => undefined);
+  }, [loadBooks, loadGroups]);
+
   useAutoSyncCore(onSyncComplete);
-  useAutoRssFetch();
+  useAutoRssFetch({ onComplete: onRssComplete });
 }

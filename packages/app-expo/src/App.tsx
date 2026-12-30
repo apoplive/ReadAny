@@ -268,7 +268,12 @@ function AppInner() {
   const loadBooks = useLibraryStore((s) => s.loadBooks);
   useUpdateChecker();
   useAutoSync(loadBooks);
-  useAutoRssFetch();
+  useAutoRssFetch({
+    onComplete: async () => {
+      const st = useLibraryStore.getState();
+      await Promise.all([st.loadBooks(), st.loadGroups()]).catch(() => undefined);
+    },
+  });
 
   const navTheme = useMemo(
     () => ({
