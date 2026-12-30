@@ -93,27 +93,24 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: macOS arm64
+          - label: macOS Universal
             platform: macos-latest
-            target: aarch64-apple-darwin
-            args: --target aarch64-apple-darwin
-            artifact_name: ReadAny-macos-arm64
-            artifact_paths: packages/app/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
-          - label: macOS x64
-            platform: macos-latest
-            target: x86_64-apple-darwin
-            args: --target x86_64-apple-darwin
-            artifact_name: ReadAny-macos-x64
-            artifact_paths: packages/app/src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
+            target: universal-apple-darwin
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+            args: --target universal-apple-darwin
+            artifact_name: ReadAny-macos-universal
+            artifact_paths: packages/app/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
           - label: Linux AppImage
             platform: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
+            rust_targets: x86_64-unknown-linux-gnu
             args: --target x86_64-unknown-linux-gnu --bundles appimage
             artifact_name: ReadAny-linux-appimage
             artifact_paths: packages/app/src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage
           - label: Windows
             platform: windows-latest
             target: x86_64-pc-windows-msvc
+            rust_targets: x86_64-pc-windows-msvc
             args: --target x86_64-pc-windows-msvc
             artifact_name: ReadAny-windows
             artifact_paths: |
@@ -138,7 +135,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.rust_targets }}
 
       - uses: swatinem/rust-cache@v2
         with:
