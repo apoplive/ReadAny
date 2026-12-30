@@ -56,7 +56,14 @@ jobs:
 
       - name: Build release APK
         working-directory: packages/app-expo/android
-        run: ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon 2>&1 | tee /tmp/android-gradle.log
+
+      - name: Surface Android build error
+        if: failure()
+        run: tail -n 120 /tmp/android-gradle.log | sed 's/^/::error::/'
 
       - name: Rename APK with version
         env:

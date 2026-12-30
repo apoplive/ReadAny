@@ -1,4 +1,4 @@
-import { load } from "cheerio";
+import { load } from "cheerio/slim";
 import str2gbk from "str2gbk";
 import { buildEpub } from "../rss/epub-builder";
 import { type BrowserSession, type FetchOptions, getPlatformService } from "../services/platform";
