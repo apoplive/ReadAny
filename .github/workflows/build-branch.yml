@@ -1,6 +1,6 @@
 name: Build Desktop and Android (branch)
 
-# Builds Android, macOS, Linux AppImage, and Windows artifacts from this fork,
+# Builds Android, macOS, and Linux AppImage/RPM and Windows artifacts from this fork,
 # so a pushed branch/main produces downloadable builds without touching the
 # upstream tag-only release flow.
 on:
@@ -107,6 +107,13 @@ jobs:
             args: --target x86_64-unknown-linux-gnu --bundles appimage
             artifact_name: ReadAny-linux-appimage
             artifact_paths: packages/app/src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage
+          - label: Linux RPM
+            platform: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            rust_targets: x86_64-unknown-linux-gnu
+            args: --target x86_64-unknown-linux-gnu --bundles rpm
+            artifact_name: ReadAny-linux-rpm
+            artifact_paths: packages/app/src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/rpm/*.rpm
           - label: Windows
             platform: windows-latest
             target: x86_64-pc-windows-msvc
@@ -123,7 +130,7 @@ jobs:
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libasound2-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libasound2-dev rpm
 
       - uses: actions/setup-node@v4
         with:
