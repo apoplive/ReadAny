@@ -1,3 +1,4 @@
+import { getCharacterNameTerms } from "@readany/core/services/character-lens-service";
 import type { CharacterLensProfile } from "@readany/core/types";
 import { MapPin, UserRound, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -8,11 +9,34 @@ interface CharacterLensPopoverProps {
   onClose: () => void;
 }
 
-export function CharacterLensPopover({
-  profile,
-  position,
-  onClose,
-}: CharacterLensPopoverProps) {
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function HighlightedExcerpt({ profile, text }: { profile: CharacterLensProfile; text: string }) {
+  const terms = getCharacterNameTerms(profile);
+  if (!terms.length) return <>{text}</>;
+  const termKeys = new Set(terms.map((term) => term.toLocaleLowerCase()));
+  const matcher = new RegExp(`(${terms.map(escapeRegExp).join("|")})`, "giu");
+  return (
+    <>
+      {text.split(matcher).map((part, index) =>
+        termKeys.has(part.toLocaleLowerCase()) ? (
+          <mark
+            key={`${index}-${part}`}
+            className="rounded-sm bg-amber-200/70 px-0.5 text-inherit dark:bg-amber-500/30"
+          >
+            {part}
+          </mark>
+        ) : (
+          part
+        ),
+      )}
+    </>
+  );
+}
+
+export function CharacterLensPopover({ profile, position, onClose }: CharacterLensPopoverProps) {
   const { t } = useTranslation();
   return (
     <div
@@ -64,7 +88,11 @@ export function CharacterLensPopover({
                       {appearance.chapterTitle}
                     </div>
                     <p className="text-xs leading-5 text-foreground">
-                      {appearance.excerpt || appearance.chapterTitle}
+                      {appearance.excerpt ? (
+                        <HighlightedExcerpt profile={profile} text={appearance.excerpt} />
+                      ) : (
+                        appearance.chapterTitle
+                      )}
                     </p>
                   </div>
                 </div>

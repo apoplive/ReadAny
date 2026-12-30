@@ -56,7 +56,9 @@ export async function detectCharactersWithVectorIndex(
 ): Promise<CharacterDetection[] | null> {
   if (!input.knownProfiles.length) return null;
   const profileQuery = input.knownProfiles
-    .map((profile) => [profile.name, ...profile.aliases, profile.identity].join(" "))
+    .map((profile) =>
+      [...getCharacterNameTerms(profile), profile.identity].filter(Boolean).join(" "),
+    )
     .join("\n");
   let results: Awaited<ReturnType<VectorCharacterSearch>>;
   try {
@@ -77,7 +79,7 @@ export async function detectCharactersWithVectorIndex(
   const evidence = [input.chapterText, ...readPassages].join("\n");
   return input.knownProfiles
     .filter((profile) =>
-      [profile.name, ...profile.aliases].some((name) => characterNameMatchesText(name, evidence)),
+      getCharacterNameTerms(profile).some((name) => characterNameMatchesText(name, evidence)),
     )
     .map((profile) => ({
       name: profile.name,
@@ -346,6 +348,108 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+const GENERIC_CHARACTER_ALIASES = new Set(
+  [
+    "偵探",
+    "侦探",
+    "主任偵探",
+    "主任侦探",
+    "警官",
+    "警察",
+    "警探",
+    "刑警",
+    "助手",
+    "秘書",
+    "秘书",
+    "醫生",
+    "医生",
+    "醫師",
+    "医师",
+    "老師",
+    "老师",
+    "教授",
+    "學生",
+    "学生",
+    "同學",
+    "同学",
+    "律師",
+    "律师",
+    "記者",
+    "记者",
+    "編輯",
+    "编辑",
+    "司機",
+    "司机",
+    "船長",
+    "船长",
+    "主人",
+    "管家",
+    "僕人",
+    "仆人",
+    "侍女",
+    "先生",
+    "小姐",
+    "女士",
+    "夫人",
+    "太太",
+    "大人",
+    "老板",
+    "老闆",
+    "掌柜",
+    "掌櫃",
+    "青年",
+    "男子",
+    "女子",
+    "少年",
+    "少女",
+    "老人",
+    "婦人",
+    "妇人",
+    "detective",
+    "inspector",
+    "officer",
+    "police",
+    "assistant",
+    "secretary",
+    "doctor",
+    "teacher",
+    "professor",
+    "student",
+    "lawyer",
+    "reporter",
+    "journalist",
+    "driver",
+    "captain",
+    "master",
+    "servant",
+    "butler",
+    "sir",
+    "madam",
+    "miss",
+    "mrs",
+    "mr",
+  ].map((alias) => alias.toLocaleLowerCase()),
+);
+
+export function getCharacterNameTerms(
+  detection: Pick<CharacterDetection, "name" | "aliases">,
+): string[] {
+  const primaryName = detection.name.trim();
+  const normalizedPrimary = primaryName.toLocaleLowerCase();
+  const terms = [primaryName, ...detection.aliases]
+    .map((name) => name.trim())
+    .filter((name) => {
+      if (!name) return false;
+      if (name === primaryName) return true;
+      const normalized = name.toLocaleLowerCase();
+      if (GENERIC_CHARACTER_ALIASES.has(normalized)) return false;
+      if (normalizedPrimary.length >= 2 && normalized.includes(normalizedPrimary)) return true;
+      return Array.from(name).length >= 2;
+    })
+    .sort((left, right) => right.length - left.length);
+  return Array.from(new Map(terms.map((term) => [term.toLocaleLowerCase(), term])).values());
+}
+
 export function characterNameMatchesText(name: string, text: string): boolean {
   const trimmed = name.trim();
   if (!trimmed || !text) return false;
@@ -362,10 +466,7 @@ export function findCharacterNameMatch(
   text: string,
 ): { start: number; end: number } | null {
   let match: { start: number; end: number } | null = null;
-  const names = [detection.name, ...detection.aliases]
-    .map((name) => name.trim())
-    .filter(Boolean)
-    .sort((left, right) => right.length - left.length);
+  const names = getCharacterNameTerms(detection);
   for (const name of names) {
     if (/[\u3400-\u9fff]/u.test(name)) {
       const start = text.indexOf(name);
@@ -404,7 +505,7 @@ export function findCharacterAppearances(
   sections: CharacterLensSectionText[],
   maxChapterIndex: number,
 ): CharacterAppearance[] {
-  const names = [detection.name, ...detection.aliases].filter(Boolean);
+  const names = getCharacterNameTerms(detection);
   return sections
     .filter((section) => section.index >= 0 && section.index <= maxChapterIndex)
     .filter((section) => names.some((name) => characterNameMatchesText(name, section.text)))

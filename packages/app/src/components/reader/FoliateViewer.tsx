@@ -2361,53 +2361,112 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
       [clearTTSHighlight, ensureDesktopTTS, getVisibleTTSSegments],
     );
 
+    const getChapterTitleForIndex = useCallback(
+      (index: number) => {
+        const flatToc: TOCItem[] = [];
+        const flattenToc = (items: TOCItem[]) => {
+          for (const item of items) {
+            flatToc.push(item);
+            if (item.subitems) flattenToc(item.subitems);
+          }
+        };
+        flattenToc(
+          convertTOC(
+            (bookDoc.toc ?? []) as Array<{
+              id?: number;
+              label?: string;
+              href?: string;
+              subitems?: unknown[];
+            }>,
+          ),
+        );
+        const normalizeHref = (href?: string) => {
+          if (!href) return "";
+          const path = href.split("#")[0].split("?")[0].replace(/^\.\//, "").replace(/^\/+/, "");
+          try {
+            return decodeURIComponent(path);
+          } catch {
+            return path;
+          }
+        };
+        const sectionHref = normalizeHref(bookDoc.sections?.[index]?.href);
+        if (!sectionHref) return `第 ${index + 1} 章`;
+        const exact = flatToc.find((item) => normalizeHref(item.href) === sectionHref);
+        if (exact?.title) return exact.title;
+        const relative = flatToc.find((item) => {
+          const tocHref = normalizeHref(item.href);
+          return Boolean(
+            tocHref && (sectionHref.endsWith(`/${tocHref}`) || tocHref.endsWith(`/${sectionHref}`)),
+          );
+        });
+        return relative?.title || `第 ${index + 1} 章`;
+      },
+      [bookDoc, convertTOC],
+    );
+
     const backfillCharacterAppearanceExcerpts = useCallback(
       async (doc: Document, sectionIndex: number) => {
         const { useCharacterLensStore } = await import("@readany/core/stores/character-lens-store");
+        const { extractCharacterExcerpt, findCharacterNameMatch } = await import(
+          "@readany/core/services/character-lens-service"
+        );
         const store = useCharacterLensStore.getState();
         const profiles = store.getBookProfiles(bookKey);
         if (
           !profiles.some((profile) =>
             profile.appearances.some(
-              (appearance) => !appearance.excerpt && appearance.chapterIndex <= sectionIndex,
+              (appearance) =>
+                appearance.chapterIndex <= sectionIndex &&
+                (!appearance.excerpt ||
+                  !findCharacterNameMatch(
+                    { name: profile.name, aliases: profile.aliases, identity: profile.identity },
+                    appearance.excerpt,
+                  )),
             ),
           )
         ) {
           return;
         }
-        const { extractCharacterExcerpt } = await import(
-          "@readany/core/services/character-lens-service"
-        );
         const sectionDocuments = new Map<number, Document | null>();
         const updatedProfiles = await Promise.all(
           profiles.map(async (profile) => ({
             name: profile.name,
             aliases: profile.aliases,
             identity: profile.identity,
-            appearances: await Promise.all(
-              profile.appearances.map(async (appearance) => {
-                if (appearance.excerpt || appearance.chapterIndex > sectionIndex) return appearance;
-                let sectionDocument = sectionDocuments.get(appearance.chapterIndex);
-                if (sectionDocument === undefined) {
-                  try {
-                    sectionDocument =
-                      appearance.chapterIndex === sectionIndex
-                        ? doc
-                        : ((await bookDoc.sections?.[appearance.chapterIndex]?.createDocument()) ??
-                          null);
-                  } catch {
-                    sectionDocument = null;
+            appearances: (
+              await Promise.all(
+                profile.appearances.map(async (appearance) => {
+                  if (appearance.chapterIndex > sectionIndex) return appearance;
+                  let sectionDocument = sectionDocuments.get(appearance.chapterIndex);
+                  if (sectionDocument === undefined) {
+                    try {
+                      sectionDocument =
+                        appearance.chapterIndex === sectionIndex
+                          ? doc
+                          : ((await bookDoc.sections?.[
+                              appearance.chapterIndex
+                            ]?.createDocument()) ?? null);
+                    } catch {
+                      sectionDocument = null;
+                    }
+                    sectionDocuments.set(appearance.chapterIndex, sectionDocument);
                   }
-                  sectionDocuments.set(appearance.chapterIndex, sectionDocument);
-                }
-                const excerpt = sectionDocument
-                  ? extractCharacterExcerpt(
-                      profile,
-                      sectionDocument.body?.textContent || sectionDocument.body?.innerText || "",
-                    )
-                  : undefined;
-                return excerpt ? { ...appearance, excerpt } : appearance;
-              }),
+                  if (!sectionDocument) return appearance;
+                  const excerpt = extractCharacterExcerpt(
+                    profile,
+                    sectionDocument.body?.textContent || sectionDocument.body?.innerText || "",
+                  );
+                  return excerpt
+                    ? {
+                        ...appearance,
+                        chapterTitle: getChapterTitleForIndex(appearance.chapterIndex),
+                        excerpt,
+                      }
+                    : null;
+                }),
+              )
+            ).filter(
+              (appearance): appearance is NonNullable<typeof appearance> => appearance !== null,
             ),
           })),
         );
@@ -2430,7 +2489,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           profiles: updatedProfiles.length,
         });
       },
-      [bookDoc, bookKey],
+      [bookDoc, bookKey, getChapterTitleForIndex],
     );
 
     const analyzeCharacterLensDoc = useCallback(
@@ -2487,33 +2546,8 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             "@readany/core/services/lens-note-service"
           );
 
-          const tocItems = convertTOC(
-            (bookDoc.toc ?? []) as Array<{
-              id?: number;
-              label?: string;
-              href?: string;
-              subitems?: unknown[];
-            }>,
-          );
-          const flatToc: TOCItem[] = [];
-          const flattenToc = (items: TOCItem[]) => {
-            for (const item of items) {
-              flatToc.push(item);
-              if (item.subitems) flattenToc(item.subitems);
-            }
-          };
-          flattenToc(tocItems);
-          const sectionHref = bookDoc.sections?.[sectionIndex]?.href?.split("#")[0];
-          const chapterTitle =
-            flatToc.find((item) => sectionHref && item.href?.split("#")[0] === sectionHref)
-              ?.title || `第 ${sectionIndex + 1} 章`;
-          const titleForIndex = (index: number) => {
-            const href = bookDoc.sections?.[index]?.href?.split("#")[0];
-            return (
-              flatToc.find((item) => href && item.href?.split("#")[0] === href)?.title ||
-              `第 ${index + 1} 章`
-            );
-          };
+          const chapterTitle = getChapterTitleForIndex(sectionIndex);
+          const titleForIndex = getChapterTitleForIndex;
 
           const knownProfiles = store.getBookProfiles(bookKey);
           let detections = await detectCharactersWithVectorIndex({

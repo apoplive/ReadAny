@@ -4,6 +4,7 @@ import {
   detectCharactersWithVectorIndex,
   extractJson,
   findCharacterAppearances,
+  findCharacterNameMatch,
   responseText,
 } from "./character-lens-service";
 
@@ -29,6 +30,22 @@ describe("character lens matching", () => {
     expect(appearances[1]?.excerpt).toContain("Elizabeth wrote a letter.");
   });
 
+  it("does not treat generic character roles as appearance evidence", () => {
+    const appearances = findCharacterAppearances(
+      { name: "益田", aliases: ["主任偵探", "偵探", "益田先生"], identity: "侦探" },
+      [
+        { index: 0, title: "Chapter 1", text: "一个侦探正在阅读文件。" },
+        { index: 1, title: "Chapter 2", text: "益田先生打开了门。" },
+      ],
+      1,
+    );
+    expect(appearances.map((item) => item.chapterIndex)).toEqual([1]);
+    expect(appearances[0]?.excerpt).toContain("益田");
+    expect(
+      findCharacterNameMatch({ name: "益田", aliases: ["偵探"], identity: "" }, "一个侦探"),
+    ).toBeNull();
+  });
+
   it("uses the vector index and ignores matches from unread chapters", async () => {
     const profiles = [
       {
@@ -46,10 +63,37 @@ describe("character lens matching", () => {
     expect(unreadOnly).toEqual([]);
 
     const currentChapter = await detectCharactersWithVectorIndex(
-      { bookId: "book", sectionIndex: 1, chapterText: "Ann opened the door.", knownProfiles: profiles },
+      {
+        bookId: "book",
+        sectionIndex: 1,
+        chapterText: "Ann opened the door.",
+        knownProfiles: profiles,
+      },
       async () => [{ chunk: { chapterIndex: 1, content: "Ann opened the door." } }],
     );
     expect(currentChapter?.map((item) => item.name)).toEqual(["Ann"]);
+  });
+
+  it("does not match vector evidence through a generic role alias", async () => {
+    const profiles = [
+      {
+        name: "益田",
+        aliases: ["主任偵探", "偵探", "益田先生"],
+        identity: "侦探",
+        appearances: [],
+        updatedAt: 0,
+      },
+    ];
+    const detections = await detectCharactersWithVectorIndex(
+      {
+        bookId: "book",
+        sectionIndex: 3,
+        chapterText: "屋里只有一名侦探。",
+        knownProfiles: profiles,
+      },
+      async () => [{ chunk: { chapterIndex: 2, content: "另一名侦探正在调查。" } }],
+    );
+    expect(detections).toEqual([]);
   });
 
   it("returns null so callers can fall back when vector search is unavailable", async () => {
