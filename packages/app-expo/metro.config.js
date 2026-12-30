@@ -72,7 +72,7 @@ const moduleRedirects = {
 
 // Stub path for ONNX runtime modules (mobile doesn't use local embedding)
 const onnxStubPath = path.resolve(projectRoot, "src/stubs/onnxruntime-stub.js");
-const mdictStubPath = path.resolve(projectRoot, "src/stubs/mdict-stub.js");
+const emptyNodeModulePath = path.resolve(projectRoot, "src/stubs/empty-node-module.js");
 
 const originalResolveRequest = config.resolver.resolveRequest;
 config.resolver.resolveRequest = (context, moduleName, platform) => {
@@ -80,8 +80,8 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
   if (moduleName.startsWith("onnxruntime-node") || moduleName.startsWith("onnxruntime-web")) {
     return { type: "sourceFile", filePath: onnxStubPath };
   }
-  if (moduleName === "@iwater/mdict-ts") {
-    return { type: "sourceFile", filePath: mdictStubPath };
+  if (moduleName === "fs" || moduleName === "node:fs") {
+    return { type: "sourceFile", filePath: emptyNodeModulePath };
   }
 
   // Redirect Node built-in polyfills

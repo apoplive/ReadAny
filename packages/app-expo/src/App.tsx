@@ -51,6 +51,7 @@ import TrackPlayer, {
 } from "react-native-track-player";
 
 import { FloatingTTSBubble } from "@/components/tts/FloatingTTSBubble";
+import { MobileWebSessionDialog } from "@/components/common/MobileWebSessionDialog";
 import { UpdateDialog } from "@/components/update/UpdateDialog";
 import { useUpdateChecker } from "@/hooks/use-update-checker";
 import { navigationRef } from "@/lib/navigationRef";
@@ -300,6 +301,7 @@ function AppInner() {
           </NavigationContainer>
           <UpdateDialog />
           <FloatingTTSBubble />
+          <MobileWebSessionDialog />
           <UAProbe />
         </SafeAreaProvider>
       </KeyboardProvider>

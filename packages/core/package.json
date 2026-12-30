@@ -69,16 +69,17 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.712.0",
-    "@iwater/mdict-ts": "1.0.6",
     "@xmldom/xmldom": "^0.8.11",
     "@zip.js/zip.js": "^2.7.52",
     "cheerio": "1.0.0",
     "clsx": "^2.1.1",
     "i18next": "^25.8.13",
+    "pako": "^2.1.0",
     "pdfjs-dist": "^5.5.207",
     "react-i18next": "^16.5.4",
     "str2gbk": "0.0.5",
     "tailwind-merge": "^3.0.0",
+    "text-encoding": "^0.7.0",
     "zod": "^4.3.6",
     "zustand": "^5.0.5"
   },

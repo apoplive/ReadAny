@@ -543,7 +543,7 @@ function DictionarySettingsRow({
         filters: [
           {
             name: t("dictionary.fileFilter", "词典文件"),
-            extensions: ["ifo", "idx", "dict", "dz", "syn", "json", "tsv", "txt"],
+            extensions: ["ifo", "idx", "dict", "dz", "syn", "mdx", "json", "tsv", "txt"],
           },
         ],
       });
@@ -651,7 +651,7 @@ function DictionarySettingsRow({
       </View>
 
       <Text style={[s.settingLabel, { fontSize: 10, opacity: 0.55 }]}>
-        {t("dictionary.formatsShort", "StarDict（多选同名 ifo / idx / dict 或 dict.dz）、JSON、TSV")}
+        {t("dictionary.formatsShort", "StarDict（多选同名 ifo / idx / dict 或 dict.dz）、MDX、JSON、TSV")}
       </Text>
       {message ? (
         <Text style={[s.settingLabel, { fontSize: 11, opacity: 0.7 }]}>{message}</Text>

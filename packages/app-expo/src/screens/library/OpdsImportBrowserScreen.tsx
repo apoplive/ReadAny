@@ -23,6 +23,7 @@ import {
 } from "@readany/core/import/book-source";
 import { createLightNovelSourceAdapter } from "@readany/core/import/light-novel-source";
 import { OPDS_PRESETS, downloadBookFromUrl } from "@readany/core/import/opds-client";
+import { WENKU8_SOURCE_URL } from "@readany/core/import/wenku8-source";
 import { useOpdsSourceStore } from "@readany/core/stores/opds-source-store";
 import { File, Paths } from "expo-file-system";
 import { useMemo, useState } from "react";
@@ -79,11 +80,11 @@ function CatalogImportBrowserScreen({
   const updateSavedSource = useOpdsSourceStore((state) => state.updateSource);
   const removeSavedSource = useOpdsSourceStore((state) => state.removeSource);
   const [mode, setMode] = useState<Mode>("catalog");
-  const [sourceId, setSourceId] = useState(isLightNovel ? "" : OPDS_PRESETS[0].id);
+  const [sourceId, setSourceId] = useState(isLightNovel ? "wenku8" : OPDS_PRESETS[0].id);
   const [sourceName, setSourceName] = useState(
     isLightNovel ? t("library.lightNovel.defaultSourceName", "轻小说文库") : OPDS_PRESETS[0].title,
   );
-  const [address, setAddress] = useState(isLightNovel ? "" : OPDS_PRESETS[0].url);
+  const [address, setAddress] = useState(isLightNovel ? WENKU8_SOURCE_URL : OPDS_PRESETS[0].url);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [query, setQuery] = useState("");
@@ -375,9 +376,9 @@ function CatalogImportBrowserScreen({
     setUsername("");
     setPassword("");
     if (isLightNovel) {
-      setSourceId("");
+      setSourceId("wenku8");
       setSourceName(t("library.lightNovel.defaultSourceName", "轻小说文库"));
-      setAddress("");
+      setAddress(WENKU8_SOURCE_URL);
     } else {
       setSourceId(OPDS_PRESETS[0].id);
       setSourceName(OPDS_PRESETS[0].title);
@@ -391,8 +392,8 @@ function CatalogImportBrowserScreen({
     setUsername("");
     setPassword("");
     if (isLightNovel) {
-      setSourceId("");
-      setAddress("");
+      setSourceId("wenku8");
+      setAddress(WENKU8_SOURCE_URL);
       setSourceName(t("library.lightNovel.defaultSourceName", "轻小说文库"));
     } else {
       chooseSource(sourceId);
@@ -619,11 +620,7 @@ function CatalogImportBrowserScreen({
               {matchingSavedSources.map((source) => (
                 <View key={source.id} style={s.savedSourceRow}>
                   <TouchableOpacity
-                    style={[
-                      s.card,
-                      { flex: 1 },
-                      sourceId === source.id && s.cardSelected,
-                    ]}
+                    style={[s.card, { flex: 1 }, sourceId === source.id && s.cardSelected]}
                     onPress={() => chooseSource(source.id)}
                     disabled={busy}
                   >

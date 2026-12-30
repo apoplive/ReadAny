@@ -12,6 +12,7 @@ import i18n from "@readany/core/i18n";
  * - expo-constants for app version
  */
 import type {
+  BrowserSession,
   FetchOptions,
   FilePickerOptions,
   FileTransferOptions,
@@ -28,6 +29,7 @@ import * as LegacyFS from "expo-file-system/legacy";
 import * as Network from "expo-network";
 import * as SecureStore from "expo-secure-store";
 import * as Sharing from "expo-sharing";
+import { requestMobileWebSession } from "./mobile-web-session";
 
 /** Simple KV storage keys tracking (SecureStore doesn't have getAllKeys) */
 const KV_KEYS_INDEX = "__readany_kv_keys__";
@@ -37,6 +39,10 @@ export class ExpoPlatformService implements IPlatformService {
   readonly platformType = "mobile" as const;
   readonly isMobile = true;
   readonly isDesktop = false;
+
+  async establishWebSession(url: string): Promise<BrowserSession> {
+    return requestMobileWebSession(url);
+  }
 
   // ---- File system (expo-file-system — File/Directory/Paths API) ----
 

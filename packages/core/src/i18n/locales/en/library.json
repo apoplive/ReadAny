@@ -114,7 +114,11 @@
       "openCatalog": "Open Light Novel Source",
       "catalog": "Light Novel Catalog",
       "search": "Search Light Novels",
-      "badFeed": "This address did not return a valid light-novel catalog."
+      "badFeed": "This address did not return a valid light-novel catalog.",
+      "sessionTitle": "Verify and sign in to Wenku8",
+      "sessionHint": "Complete the browser verification and sign in below. The library will reopen automatically when finished, or you can tap Done.",
+      "sessionDone": "Done",
+      "sessionNoCookies": "No sign-in session was detected yet. Please sign in first."
     },
     "importSourceSavedWebDav": "My WebDAV",
     "importSourceSavedWebDavDesc": "Browse your remote library with the WebDAV credentials you already saved.",

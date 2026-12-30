@@ -1,27 +1,24 @@
 import type { DictionaryEntry, DictionaryImportFile, DictionaryPack } from "../types/dictionary";
+import { parseMdx } from "./mdx-parser";
 
-interface MdictDictionary {
-  keyHeader?: { entriesNum?: number };
-  getWordList(query: { word: string; max: number; follow: boolean }): Promise<
-    Array<{ word: string; offset: number }>
-  >;
-  getDefinition(offset: number): Promise<string>;
-  getDictInfo?(): { mdx?: { Title?: string; Language?: string; Encoding?: string } };
+type TextDecoderConstructor = new (label?: string) => TextDecoder;
+
+function getTextDecoderConstructor(): TextDecoderConstructor {
+  const runtime = globalThis as typeof globalThis & {
+    TextDecoder?: TextDecoderConstructor;
+  };
+  if (!runtime.TextDecoder) {
+    const polyfill = require("text-encoding") as { TextDecoder: TextDecoderConstructor };
+    runtime.TextDecoder = polyfill.TextDecoder;
+  }
+  return runtime.TextDecoder;
 }
 
-interface MdictConstructor {
-  build(file: File): Promise<MdictDictionary>;
-}
-
-interface MdictModule {
-  Mdict?: MdictConstructor;
-  default?: MdictConstructor & { Mdict?: MdictConstructor };
-}
-
-const textDecoder = new TextDecoder("utf-8");
+let utf8Decoder: TextDecoder | undefined;
 
 function decodeText(bytes: Uint8Array): string {
-  return textDecoder.decode(bytes).replace(/^\uFEFF/, "");
+  utf8Decoder ??= new (getTextDecoderConstructor())("utf-8");
+  return utf8Decoder.decode(bytes).replace(/^\uFEFF/, "");
 }
 
 function readUint32BE(bytes: Uint8Array, offset: number): number {
@@ -461,57 +458,27 @@ function cleanMdxDefinition(value: string): string {
   );
 }
 
+function prepareMdxRuntime(): void {
+  getTextDecoderConstructor();
+}
+
 export async function parseMdxDictionaryFile(
   file: DictionaryImportFile,
 ): Promise<Omit<DictionaryPack, "id" | "importedAt"> | null> {
   if (extension(file.name) !== ".mdx") return null;
-  if (typeof File === "undefined" || typeof FileReader === "undefined") {
-    throw new Error("MDX 词典需要在桌面应用内导入");
-  }
-
-  const imported = (await import("@iwater/mdict-ts")) as unknown as MdictModule;
-  const Mdict = imported.Mdict ?? imported.default?.Mdict ?? imported.default;
-  if (typeof Mdict?.build !== "function") throw new Error("MDX 解析器初始化失败");
-
-  const source = new File([file.data as BlobPart], file.name);
-  Object.defineProperty(source, "toString", { value: () => file.name });
-  const dictionary = await Mdict.build(source);
-  const expectedEntryCount = Number(dictionary.keyHeader?.entriesNum);
-  const words = await dictionary.getWordList({
-    word: "*",
-    max:
-      Number.isFinite(expectedEntryCount) && expectedEntryCount > 0
-        ? expectedEntryCount
-        : 1_000_000,
-    follow: false,
-  });
+  prepareMdxRuntime();
+  const parsed = parseMdx(file.data);
   const entries: DictionaryEntry[] = [];
-  const batchSize = 32;
-  for (let start = 0; start < words.length; start += batchSize) {
-    const batch = words.slice(start, start + batchSize);
-    const definitions = await Promise.all(
-      batch.map(async (item) => {
-        try {
-          return cleanMdxDefinition(await dictionary.getDefinition(item.offset));
-        } catch {
-          return "";
-        }
-      }),
-    );
-    for (let index = 0; index < batch.length; index++) {
-      const word = batch[index].word.trim();
-      const definition = definitions[index];
-      if (word && definition) entries.push({ word, definition });
-    }
+  for (const item of parsed.entries) {
+    const word = item.word.trim();
+    const definition = cleanMdxDefinition(item.definition);
+    if (word && definition) entries.push({ word, definition });
   }
   if (!entries.length) throw new Error("MDX 词典中没有可用的词条");
-
-  const info = dictionary.getDictInfo?.();
-  const title = info?.mdx?.Title;
   return {
-    name: typeof title === "string" && title.trim() ? title.trim() : baseName(file.name),
+    name: parsed.title?.trim() || baseName(file.name),
     format: "mdx",
-    language: info?.mdx?.Language ?? info?.mdx?.Encoding ?? undefined,
+    language: parsed.language,
     entryCount: entries.length,
     sourceFiles: [file.name],
     entries,

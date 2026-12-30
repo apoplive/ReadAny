@@ -81,6 +81,42 @@ describe("Wenku8Client", () => {
     });
   });
 
+  it("establishes a browser session when the catalog redirects to the login page", async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          '<html><body><form action="/login.php"><input name="username"/></form></body></html>',
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(gbkResponse(listHtml));
+    const sessionProvider = vi.fn(async () => ({
+      userAgent: "Browser Agent",
+      cookie: "jieqiUserInfo=login-token",
+    }));
+    const client = new Wenku8Client(fetcher, sessionProvider);
+
+    const page = await client.page(WENKU8_SOURCE_URL);
+
+    expect(sessionProvider).toHaveBeenCalledOnce();
+    expect(page.books).toHaveLength(1);
+    expect(fetcher.mock.calls[1]?.[1]).toMatchObject({
+      headers: expect.objectContaining({ Cookie: "jieqiUserInfo=login-token" }),
+    });
+  });
+
+  it("accepts a logged-in catalog page that contains the sidebar login heading", async () => {
+    const html = listHtml.replace("<body>", '<body><div class="blocktitle">用户登录</div>');
+    const fetcher = vi.fn(async () => gbkResponse(html));
+    const client = new Wenku8Client(fetcher);
+
+    const page = await client.page(WENKU8_SOURCE_URL);
+
+    expect(page.books[0]?.title).toBe("测试轻小说");
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
   it("loads the built-in catalog without reading a custom JSON source", async () => {
     const fetcher = vi.fn(async () => gbkResponse(listHtml));
     const client = new Wenku8Client(fetcher);

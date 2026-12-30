@@ -113,7 +113,11 @@
       "openCatalog": "打开轻小说书源",
       "catalog": "轻小说目录",
       "search": "搜索轻小说",
-      "badFeed": "该地址没有返回有效的轻小说目录。"
+      "badFeed": "该地址没有返回有效的轻小说目录。",
+      "sessionTitle": "验证并登录轻小说文库",
+      "sessionHint": "请在下方完成浏览器验证和账号登录。登录完成后会自动返回书库；也可以手动点击“完成”。",
+      "sessionDone": "我已完成验证",
+      "sessionNoCookies": "尚未检测到登录状态，请先完成登录。"
     },
     "importSourceLocalDesc": "从设备里选择 EPUB、PDF、TXT 等文件导入。",
     "importSourceSavedWebDav": "我的 WebDAV",

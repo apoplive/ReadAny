@@ -57,8 +57,21 @@ function encodeGbkQuery(value: string): string {
 
 function isCloudflareChallenge(response: Response, html: string): boolean {
   if (response.headers.get("cf-mitigated")?.toLowerCase() === "challenge") return true;
-  return /Just a moment|Verifying your browser|Checking your browser|Attention Required! \| Cloudflare|Sorry, you have been blocked|challenge-platform|__cf_chl|cf-turnstile|cf-error-details/i.test(
-    html.slice(0, 32_768),
+  const head = html.slice(0, 32_768);
+  return (
+    /<title[^>]*>[^<]*(?:Just a moment|Verifying your browser|Checking your browser|Attention Required|Sorry, you have been blocked)/i.test(
+      head,
+    ) || /<h1[^>]*>[^<]*(?:Sorry, you have been blocked|Verify you are human)/i.test(head)
+  );
+}
+
+function isWenku8LoginPage(responseUrl: string, html: string): boolean {
+  if (/\/login\.php(?:$|[?#])/i.test(responseUrl)) return true;
+  const head = html.slice(0, 32_768);
+  return (
+    /<form\b[^>]*action=["'][^"']*login\.php/i.test(head) ||
+    (/<input\b[^>]*name=["']username["']/i.test(head) &&
+      /<input\b[^>]*type=["']password["']/i.test(head))
   );
 }
 
@@ -234,6 +247,7 @@ export class Wenku8Client {
       : [parsed.href];
     let lastStatus = 0;
     let blockedByChallenge = false;
+    let authenticationRequired = false;
     let sessionRefreshAttempted = false;
     for (let pass = 0; pass < 2; pass++) {
       let retryWithSession = false;
@@ -273,8 +287,12 @@ export class Wenku8Client {
           } catch {
             continue;
           }
-          if (isCloudflareChallenge(response, html)) {
-            blockedByChallenge = true;
+          const cloudflareChallenge = isCloudflareChallenge(response, html);
+          const loginRequired =
+            !cloudflareChallenge && isWenku8LoginPage(response.url || candidate, html);
+          if (cloudflareChallenge || loginRequired) {
+            blockedByChallenge ||= cloudflareChallenge;
+            authenticationRequired ||= loginRequired;
             if (!sessionRefreshAttempted) {
               sessionRefreshAttempted = true;
               try {
@@ -297,6 +315,7 @@ export class Wenku8Client {
       }
       if (!retryWithSession) break;
     }
+    if (authenticationRequired) throw new BookSourceError("blocked");
     if (blockedByChallenge) throw new BookSourceError("blocked");
     if (lastStatus === 403) throw new OpdsError("permission");
     throw new OpdsError("http");
