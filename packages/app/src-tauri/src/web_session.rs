@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 #[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -545,9 +545,69 @@ fn load_default_chromium_session() -> Option<(String, bool, bool)> {
 }
 
 #[cfg(target_os = "linux")]
+fn stop_browser(child: &mut Option<Child>) {
+    if let Some(mut browser) = child.take() {
+        let _ = browser.kill();
+        let _ = browser.wait();
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn seed_firefox_session_profile(profile: &Path) {
+    let target = profile.join("cookies.sqlite");
+    let has_login = load_firefox_wenku8_cookies(&target)
+        .map(|session| session.1)
+        .unwrap_or(false);
+    if has_login {
+        return;
+    }
+    for database in firefox_cookie_databases() {
+        let Ok((_, login, _)) = load_firefox_wenku8_cookies(&database) else {
+            continue;
+        };
+        if !login {
+            continue;
+        }
+        let _ = std::fs::copy(&database, &target);
+        let wal = PathBuf::from(format!("{}-wal", database.display()));
+        let target_wal = PathBuf::from(format!("{}-wal", target.display()));
+        if wal.is_file() {
+            let _ = std::fs::copy(wal, target_wal);
+        }
+        return;
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn write_firefox_network_preferences(profile: &Path) {
+    let proxy = [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ]
+    .into_iter()
+    .find_map(|name| std::env::var(name).ok().filter(|value| !value.trim().is_empty()))
+    .and_then(|value| Url::parse(&value).ok().or_else(|| Url::parse(&format!("http://{value}")).ok()));
+    let preferences = match proxy {
+        Some(proxy) if proxy.host_str().is_some() => {
+            let host = proxy.host_str().unwrap_or_default();
+            let port = proxy.port().unwrap_or(8080);
+            format!(
+                "user_pref(\"network.proxy.type\", 1);\nuser_pref(\"network.proxy.http\", \"{host}\");\nuser_pref(\"network.proxy.http_port\", {port});\nuser_pref(\"network.proxy.ssl\", \"{host}\");\nuser_pref(\"network.proxy.ssl_port\", {port});\n"
+            )
+        }
+        _ => "user_pref(\"network.proxy.type\", 0);\n".to_string(),
+    };
+    let _ = std::fs::write(profile.join("user.js"), preferences);
+}
+
+#[cfg(target_os = "linux")]
 #[tauri::command]
 pub async fn establish_wenku8_session(
-    _app: AppHandle,
+    app: AppHandle,
     url: String,
 ) -> Result<WebSessionInfo, String> {
     let requested_url = if url.trim().is_empty() {
@@ -581,10 +641,55 @@ pub async fn establish_wenku8_session(
     } else {
         chromium_user_agent(&browser, &desktop_id)
     };
-    if let Some((cookie, has_login, has_clearance)) = load_session() {
-        if has_login && has_clearance {
-            eprintln!("[Wenku8] Reusing verified default browser session");
-            return Ok(WebSessionInfo { user_agent, cookie });
+
+    if is_firefox {
+        let profile = app
+            .path()
+            .app_data_dir()
+            .map_err(|error| format!("Failed to locate the app data directory: {error}"))?
+            .join("browser-sessions/wenku8-firefox");
+        std::fs::create_dir_all(&profile)
+            .map_err(|error| format!("Failed to create the browser session directory: {error}"))?;
+        seed_firefox_session_profile(&profile);
+        write_firefox_network_preferences(&profile);
+        eprintln!("[Wenku8] Opening default browser ({desktop_id}) for {login_url}");
+        let child = Command::new(&browser)
+            .arg("--no-remote")
+            .arg("--profile")
+            .arg(&profile)
+            .arg(login_url.as_str())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| format!("Failed to open the default browser: {error}"))?;
+        let mut child = Some(child);
+        let deadline = tokio::time::Instant::now() + SESSION_TIMEOUT;
+        loop {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            if let Ok((cookie, has_login, has_clearance)) =
+                load_firefox_wenku8_cookies(&profile.join("cookies.sqlite"))
+            {
+                if has_login && has_clearance && !cookie.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    stop_browser(&mut child);
+                    eprintln!("[Wenku8] Default browser verification completed");
+                    return Ok(WebSessionInfo { user_agent, cookie });
+                }
+            }
+            let browser_closed = child
+                .as_mut()
+                .and_then(|process| process.try_wait().ok())
+                .flatten()
+                .is_some();
+            if browser_closed {
+                stop_browser(&mut child);
+                return Err("The browser was closed before Wenku8 verification completed".to_string());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                stop_browser(&mut child);
+                return Err("Wenku8 browser verification timed out".to_string());
+            }
         }
     }
 
@@ -599,7 +704,7 @@ pub async fn establish_wenku8_session(
     let deadline = tokio::time::Instant::now() + SESSION_TIMEOUT;
     loop {
         tokio::time::sleep(Duration::from_millis(400)).await;
-        if let Some((cookie, has_login, has_clearance)) = load_session() {
+    if let Some((cookie, has_login, has_clearance)) = load_session() {
             if has_login && has_clearance {
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 eprintln!("[Wenku8] Default browser verification completed");

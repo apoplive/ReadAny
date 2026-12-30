@@ -2370,6 +2370,65 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           return;
         }
         if (store.isSectionScanned(bookKey, sectionIndex)) {
+          const profiles = store.getBookProfiles(bookKey);
+          const needsExcerptBackfill = profiles.some((profile) =>
+            profile.appearances.some(
+              (appearance) => !appearance.excerpt && appearance.chapterIndex <= sectionIndex,
+            ),
+          );
+          if (needsExcerptBackfill) {
+            const { extractCharacterExcerpt } = await import(
+              "@readany/core/services/character-lens-service"
+            );
+            const sectionDocuments = new Map<number, Document | null>();
+            const updatedProfiles = await Promise.all(
+              profiles.map(async (profile) => ({
+                name: profile.name,
+                aliases: profile.aliases,
+                identity: profile.identity,
+                appearances: await Promise.all(
+                  profile.appearances.map(async (appearance) => {
+                if (appearance.excerpt || appearance.chapterIndex > sectionIndex) return appearance;
+                let sectionDocument = sectionDocuments.get(appearance.chapterIndex);
+                if (sectionDocument === undefined) {
+                  try {
+                    sectionDocument =
+                      appearance.chapterIndex === sectionIndex
+                        ? doc
+                        : ((await bookDoc.sections?.[appearance.chapterIndex]?.createDocument()) ??
+                          null);
+                  } catch {
+                    sectionDocument = null;
+                  }
+                  sectionDocuments.set(appearance.chapterIndex, sectionDocument);
+                }
+                const excerpt = sectionDocument
+                  ? extractCharacterExcerpt(
+                      profile,
+                      sectionDocument.body?.textContent || sectionDocument.body?.innerText || "",
+                    )
+                  : undefined;
+                    return excerpt ? { ...appearance, excerpt } : appearance;
+                  }),
+                ),
+              })),
+            );
+            store.upsertCharacters(bookKey, updatedProfiles);
+            const { saveCharacterLensNote } = await import(
+              "@readany/core/services/lens-note-service"
+            );
+            await Promise.all(
+              store.getBookProfiles(bookKey).map((profile) =>
+                saveCharacterLensNote({
+                  bookId: bookKey,
+                  profile,
+                  chapterTitle: profile.appearances[0]?.chapterTitle,
+                }),
+              ),
+            );
+            const { useAnnotationStore } = await import("@/stores/annotation-store");
+            await useAnnotationStore.getState().loadAnnotations(bookKey);
+          }
           const annotationCount = await refreshCharacterLensDoc(doc);
           onCharacterLensStatusRef.current?.({
             phase: "complete",

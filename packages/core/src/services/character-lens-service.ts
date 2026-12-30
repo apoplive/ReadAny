@@ -387,6 +387,18 @@ export function findCharacterNameMatch(
   return match;
 }
 
+export function extractCharacterExcerpt(
+  detection: CharacterDetection,
+  sourceText: string,
+): string | undefined {
+  const text = sourceText.replace(/\s+/g, " ").trim();
+  const match = findCharacterNameMatch(detection, text);
+  if (!match) return undefined;
+  const start = Math.max(0, match.start - 36);
+  const end = Math.min(text.length, match.end + 96);
+  return `${start > 0 ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`;
+}
+
 export function findCharacterAppearances(
   detection: CharacterDetection,
   sections: CharacterLensSectionText[],
@@ -396,16 +408,10 @@ export function findCharacterAppearances(
   return sections
     .filter((section) => section.index >= 0 && section.index <= maxChapterIndex)
     .filter((section) => names.some((name) => characterNameMatchesText(name, section.text)))
-    .map((section) => {
-      const text = section.text.replace(/\s+/g, " ").trim();
-      const match = findCharacterNameMatch(detection, text);
-      if (!match) {
-        return { chapterIndex: section.index, chapterTitle: section.title };
-      }
-      const start = Math.max(0, match.start - 36);
-      const end = Math.min(text.length, match.end + 96);
-      const excerpt = `${start > 0 ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`;
-      return { chapterIndex: section.index, chapterTitle: section.title, excerpt };
-    })
+    .map((section) => ({
+      chapterIndex: section.index,
+      chapterTitle: section.title,
+      excerpt: extractCharacterExcerpt(detection, section.text),
+    }))
     .slice(0, 80);
 }
