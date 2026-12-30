@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   characterNameMatchesText,
+  detectCharactersWithVectorIndex,
   extractJson,
   findCharacterAppearances,
   responseText,
@@ -24,6 +25,49 @@ describe("character lens matching", () => {
       2,
     );
     expect(appearances.map((item) => item.chapterIndex)).toEqual([0, 1]);
+  });
+
+  it("uses the vector index and ignores matches from unread chapters", async () => {
+    const profiles = [
+      {
+        name: "Ann",
+        aliases: [],
+        identity: "protagonist",
+        appearances: [],
+        updatedAt: 0,
+      },
+    ];
+    const unreadOnly = await detectCharactersWithVectorIndex(
+      { bookId: "book", sectionIndex: 1, chapterText: "A quiet room.", knownProfiles: profiles },
+      async () => [{ chunk: { chapterIndex: 4, content: "Ann appears much later." } }],
+    );
+    expect(unreadOnly).toEqual([]);
+
+    const currentChapter = await detectCharactersWithVectorIndex(
+      { bookId: "book", sectionIndex: 1, chapterText: "Ann opened the door.", knownProfiles: profiles },
+      async () => [{ chunk: { chapterIndex: 1, content: "Ann opened the door." } }],
+    );
+    expect(currentChapter?.map((item) => item.name)).toEqual(["Ann"]);
+  });
+
+  it("returns null so callers can fall back when vector search is unavailable", async () => {
+    const profiles = [
+      {
+        name: "Ann",
+        aliases: [],
+        identity: "",
+        appearances: [],
+        updatedAt: 0,
+      },
+    ];
+    await expect(
+      detectCharactersWithVectorIndex(
+        { bookId: "book", sectionIndex: 0, chapterText: "Ann.", knownProfiles: profiles },
+        async () => {
+          throw new Error("not vectorized");
+        },
+      ),
+    ).resolves.toBeNull();
   });
 });
 

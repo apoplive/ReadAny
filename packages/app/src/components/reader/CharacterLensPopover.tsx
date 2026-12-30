@@ -4,18 +4,21 @@ import { useTranslation } from "react-i18next";
 
 interface CharacterLensPopoverProps {
   profile: CharacterLensProfile;
-  onNavigate: (chapterIndex: number, cfi?: string) => void;
+  position: { x: number; y: number };
   onClose: () => void;
 }
 
 export function CharacterLensPopover({
   profile,
-  onNavigate,
+  position,
   onClose,
 }: CharacterLensPopoverProps) {
   const { t } = useTranslation();
   return (
-    <div className="fixed left-1/2 top-24 z-50 w-80 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-xl border border-border bg-background shadow-xl">
+    <div
+      className="fixed z-50 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-background shadow-xl"
+      style={{ left: position.x, top: position.y }}
+    >
       <div className="flex items-start justify-between gap-3 border-b border-border px-4 py-3">
         <div className="flex min-w-0 items-start gap-2">
           <UserRound className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
@@ -51,15 +54,13 @@ export function CharacterLensPopover({
           ) : (
             <div className="space-y-1">
               {profile.appearances.map((appearance) => (
-                <button
+                <div
                   key={appearance.chapterIndex}
-                  type="button"
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-foreground hover:bg-muted"
-                  onClick={() => onNavigate(appearance.chapterIndex, appearance.cfi)}
+                  className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-xs text-foreground"
                 >
                   <MapPin className="h-3.5 w-3.5 shrink-0 text-primary" />
                   <span className="truncate">{appearance.chapterTitle}</span>
-                </button>
+                </div>
               ))}
             </div>
           )}

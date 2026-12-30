@@ -4,6 +4,15 @@ const STYLE_ID = "readany-character-lens-style";
 const CLASS_NAME = "readany-character-lens";
 const CLICK_HANDLER_KEY = "__readany_character_lens_click_installed";
 
+export interface CharacterLensAnchor {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
 interface MatchName {
   value: string;
   profile: CharacterLensProfile;
@@ -56,9 +65,7 @@ function shouldSkipNode(node: Text): boolean {
   const parent = node.parentElement;
   if (!parent) return true;
   return Boolean(
-    parent.closest(
-      `span.${CLASS_NAME}, ruby, rt, rp, script, style, .readany-translation`,
-    ),
+    parent.closest(`span.${CLASS_NAME}, ruby, rt, rp, script, style, .readany-translation`),
   );
 }
 
@@ -111,7 +118,8 @@ export function injectCharacterLensAnnotations(
         }
       }
       if (!next) break;
-      if (next.start > cursor) fragment.appendChild(doc.createTextNode(source.slice(cursor, next.start)));
+      if (next.start > cursor)
+        fragment.appendChild(doc.createTextNode(source.slice(cursor, next.start)));
       const marker = doc.createElement("span");
       marker.className = CLASS_NAME;
       marker.setAttribute("data-character", next.profile.name);
@@ -129,9 +137,93 @@ export function injectCharacterLensAnnotations(
   return annotated;
 }
 
+function yieldToDocumentFrame(doc: Document): Promise<void> {
+  return new Promise((resolve) => {
+    const view = doc.defaultView;
+    if (view?.requestAnimationFrame) {
+      view.requestAnimationFrame(() => resolve());
+      return;
+    }
+    setTimeout(resolve, 0);
+  });
+}
+
+export async function injectCharacterLensAnnotationsAsync(
+  doc: Document,
+  profiles: CharacterLensProfile[],
+  maxAnnotations = 80,
+  shouldCancel: () => boolean = () => false,
+): Promise<number> {
+  removeCharacterLensAnnotations(doc);
+  if (!doc.body || !profiles.length || maxAnnotations <= 0) return 0;
+  installStyle(doc);
+
+  const names: MatchName[] = [];
+  for (const profile of profiles) {
+    for (const value of [profile.name, ...profile.aliases]) {
+      const trimmed = value.trim();
+      if (trimmed) names.push({ value: trimmed, profile });
+    }
+  }
+  names.sort((left, right) => right.value.length - left.value.length);
+  if (!names.length) return 0;
+
+  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+  const nodes: Text[] = [];
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text;
+    if (node.nodeValue?.trim() && !shouldSkipNode(node)) nodes.push(node);
+  }
+
+  let annotated = 0;
+  let processed = 0;
+  for (const node of nodes) {
+    if (shouldCancel() || !node.isConnected) return annotated;
+    if (annotated >= maxAnnotations) break;
+    const source = node.nodeValue ?? "";
+    const fragment = doc.createDocumentFragment();
+    let cursor = 0;
+    while (cursor < source.length && annotated < maxAnnotations) {
+      let next: { start: number; end: number; profile: CharacterLensProfile } | null = null;
+      for (const name of names) {
+        let from = cursor;
+        while (from < source.length) {
+          const start = source.indexOf(name.value, from);
+          if (start < 0) break;
+          if (isBoundaryMatch(source, start, name.value.length, name.value)) {
+            if (!next || start < next.start) {
+              next = { start, end: start + name.value.length, profile: name.profile };
+            }
+            break;
+          }
+          from = start + 1;
+        }
+      }
+      if (!next) break;
+      if (next.start > cursor)
+        fragment.appendChild(doc.createTextNode(source.slice(cursor, next.start)));
+      const marker = doc.createElement("span");
+      marker.className = CLASS_NAME;
+      marker.setAttribute("data-character", next.profile.name);
+      marker.setAttribute("cfi-skip", "");
+      marker.setAttribute("cfi-inert", "");
+      marker.title = next.profile.identity || next.profile.name;
+      marker.textContent = source.slice(next.start, next.end);
+      fragment.appendChild(marker);
+      cursor = next.end;
+      annotated += 1;
+    }
+    if (cursor < source.length) fragment.appendChild(doc.createTextNode(source.slice(cursor)));
+    if (cursor > 0) node.parentNode?.replaceChild(fragment, node);
+    processed += 1;
+    if (processed % 8 === 0) await yieldToDocumentFrame(doc);
+  }
+  return annotated;
+}
+
 export function installCharacterLensClickHandler(
   doc: Document,
-  onCharacterClick: (name: string) => void,
+  onCharacterClick: (name: string, anchor?: CharacterLensAnchor) => void,
 ): void {
   const docWithFlag = doc as Document & { [CLICK_HANDLER_KEY]?: boolean };
   if (docWithFlag[CLICK_HANDLER_KEY]) return;
@@ -143,6 +235,15 @@ export function installCharacterLensClickHandler(
     event.preventDefault();
     event.stopPropagation();
     const name = marker.dataset.character || marker.textContent || "";
-    if (name.trim()) onCharacterClick(name.trim());
+    if (!name.trim()) return;
+    const rect = marker.getBoundingClientRect();
+    onCharacterClick(name.trim(), {
+      left: rect.left,
+      top: rect.top,
+      right: rect.right,
+      bottom: rect.bottom,
+      width: rect.width,
+      height: rect.height,
+    });
   });
 }

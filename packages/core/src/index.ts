@@ -27,6 +27,7 @@ export type {
 } from "./services";
 export {
   analyzeCharactersWithAI,
+  detectCharactersWithVectorIndex,
   characterNameMatchesText,
   findCharacterAppearances,
 } from "./services";

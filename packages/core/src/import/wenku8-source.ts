@@ -1,7 +1,7 @@
 import { load } from "cheerio";
 import str2gbk from "str2gbk";
 import { buildEpub } from "../rss/epub-builder";
-import { type FetchOptions, getPlatformService } from "../services/platform";
+import { type BrowserSession, type FetchOptions, getPlatformService } from "../services/platform";
 import type {
   BookSourceAdapter,
   BookSourceBook,
@@ -13,7 +13,7 @@ import { type DownloadedBook, OpdsError } from "./opds-client";
 
 export const WENKU8_SOURCE_URL = "wenku8://catalog";
 
-const WENKU8_HOSTS = ["https://www.wenku8.cc", "https://www.wenku8.net", "https://www.wenku8.com"];
+const WENKU8_HOSTS = ["https://www.wenku8.net", "https://www.wenku8.cc", "https://www.wenku8.com"];
 const MAX_EPUB_BYTES = 300 * 1024 * 1024;
 const WENKU8_BROWSER_HEADERS = {
   Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -25,6 +25,15 @@ const WENKU8_BROWSER_HEADERS = {
 };
 
 type Fetcher = (url: string, options?: FetchOptions) => Promise<Response>;
+type SessionProvider = (url: string) => Promise<BrowserSession>;
+
+async function defaultSessionProvider(url: string): Promise<BrowserSession> {
+  const platform = getPlatformService();
+  if (!platform.establishWebSession) {
+    throw new Error("Browser sessions are not supported on this platform");
+  }
+  return platform.establishWebSession(url);
+}
 
 function escapeHtml(value: string): string {
   return value
@@ -185,11 +194,29 @@ function parseChapterBody(html: string): string {
 
 export class Wenku8Client {
   readonly base: URL;
+  private webSession?: BrowserSession;
+  private webSessionPromise?: Promise<BrowserSession>;
 
   constructor(
     private readonly fetcher: Fetcher = (url, options) => getPlatformService().fetch(url, options),
+    private readonly sessionProvider: SessionProvider = defaultSessionProvider,
   ) {
     this.base = new URL(WENKU8_HOSTS[0]);
+  }
+
+  private async refreshWebSession(): Promise<BrowserSession> {
+    if (!this.webSessionPromise) {
+      const promise = this.sessionProvider(new URL("/login.php", this.base).href)
+        .then((session) => {
+          this.webSession = session;
+          return session;
+        })
+        .finally(() => {
+          if (this.webSessionPromise === promise) this.webSessionPromise = undefined;
+        });
+      this.webSessionPromise = promise;
+    }
+    return this.webSessionPromise;
   }
 
   private async requestHtml(
@@ -207,46 +234,68 @@ export class Wenku8Client {
       : [parsed.href];
     let lastStatus = 0;
     let blockedByChallenge = false;
-    for (const candidate of candidates) {
-      let response: Response;
-      try {
-        response = await this.fetcher(candidate, {
-          headers: {
-            ...WENKU8_BROWSER_HEADERS,
-            Referer: `${this.base.origin}/`,
-          },
-          redirect: "follow",
-          signal,
-          timeoutMs: 30_000,
-        });
-      } catch {
-        continue;
-      }
-      lastStatus = response.status;
-      if (response.status === 401) throw new OpdsError("credentials");
-      if (
-        response.ok ||
-        response.status === 403 ||
-        response.status === 429 ||
-        response.status === 503
-      ) {
-        let html = "";
+    let sessionRefreshAttempted = false;
+    for (let pass = 0; pass < 2; pass++) {
+      let retryWithSession = false;
+      blockedByChallenge = false;
+      for (const candidate of candidates) {
+        let response: Response;
         try {
-          html = decodeGbk(new Uint8Array(await response.arrayBuffer()));
+          response = await this.fetcher(candidate, {
+            headers: {
+              ...WENKU8_BROWSER_HEADERS,
+              ...(this.webSession
+                ? {
+                    Cookie: this.webSession.cookie,
+                    "User-Agent": this.webSession.userAgent || WENKU8_BROWSER_HEADERS["User-Agent"],
+                  }
+                : {}),
+              Referer: `${this.base.origin}/`,
+            },
+            redirect: "follow",
+            signal,
+            timeoutMs: 30_000,
+          });
         } catch {
           continue;
         }
-        if (isCloudflareChallenge(response, html)) {
-          blockedByChallenge = true;
-          continue;
-        }
-        if (response.ok) {
-          return {
-            html,
-            url: new URL(response.url || candidate),
-          };
+        lastStatus = response.status;
+        if (response.status === 401) throw new OpdsError("credentials");
+        if (
+          response.ok ||
+          response.status === 403 ||
+          response.status === 429 ||
+          response.status === 503
+        ) {
+          let html = "";
+          try {
+            html = decodeGbk(new Uint8Array(await response.arrayBuffer()));
+          } catch {
+            continue;
+          }
+          if (isCloudflareChallenge(response, html)) {
+            blockedByChallenge = true;
+            if (!sessionRefreshAttempted) {
+              sessionRefreshAttempted = true;
+              try {
+                await this.refreshWebSession();
+                retryWithSession = true;
+              } catch {
+                // Keep trying the remaining hosts without a browser session.
+              }
+              if (retryWithSession) break;
+            }
+            continue;
+          }
+          if (response.ok) {
+            return {
+              html,
+              url: new URL(response.url || candidate),
+            };
+          }
         }
       }
+      if (!retryWithSession) break;
     }
     if (blockedByChallenge) throw new BookSourceError("blocked");
     if (lastStatus === 403) throw new OpdsError("permission");

@@ -131,6 +131,77 @@ export function injectWordLensAnnotations(
   return annotated;
 }
 
+function yieldToDocumentFrame(doc: Document): Promise<void> {
+  return new Promise((resolve) => {
+    const view = doc.defaultView;
+    if (view?.requestAnimationFrame) {
+      view.requestAnimationFrame(() => resolve());
+      return;
+    }
+    setTimeout(resolve, 0);
+  });
+}
+
+export async function injectWordLensAnnotationsAsync(
+  doc: Document,
+  glossary: Map<string, string>,
+  level: WordLensLevel,
+  maxAnnotations = 48,
+  shouldCancel: () => boolean = () => false,
+): Promise<number> {
+  removeWordLensAnnotations(doc);
+  if (!glossary.size || maxAnnotations <= 0 || !doc.body) return 0;
+  installStyles(doc);
+
+  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+  const nodes: Text[] = [];
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text;
+    if (node.nodeValue?.trim() && !shouldSkipNode(node)) nodes.push(node);
+  }
+
+  let annotated = 0;
+  let processed = 0;
+  for (const node of nodes) {
+    if (shouldCancel() || !node.isConnected) return annotated;
+    if (annotated >= maxAnnotations) break;
+    const source = node.nodeValue ?? "";
+    const tokens = scanWordLensText(
+      source,
+      glossary,
+      level,
+      Math.min(10, maxAnnotations - annotated),
+    );
+    processed += 1;
+    if (tokens.length) {
+      const fragment = doc.createDocumentFragment();
+      let cursor = 0;
+      for (const token of tokens) {
+        if (token.start > cursor) {
+          fragment.appendChild(doc.createTextNode(source.slice(cursor, token.start)));
+        }
+        const ruby = doc.createElement("ruby");
+        ruby.className = ROOT_CLASS;
+        ruby.setAttribute("data-word", token.matchedWord);
+        ruby.setAttribute("data-display-word", token.word);
+        ruby.setAttribute("cfi-skip", "");
+        ruby.setAttribute("cfi-inert", "");
+        ruby.appendChild(doc.createTextNode(token.word));
+        const rt = doc.createElement("rt");
+        rt.textContent = token.gloss;
+        ruby.appendChild(rt);
+        fragment.appendChild(ruby);
+        cursor = token.end;
+        annotated += 1;
+      }
+      if (cursor < source.length) fragment.appendChild(doc.createTextNode(source.slice(cursor)));
+      node.parentNode?.replaceChild(fragment, node);
+    }
+    if (processed % 8 === 0) await yieldToDocumentFrame(doc);
+  }
+  return annotated;
+}
+
 export function installWordLensClickHandler(
   doc: Document,
   onLookup: (word: string, anchor?: WordLensAnchor) => void,

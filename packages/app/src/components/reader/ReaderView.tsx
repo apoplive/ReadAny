@@ -670,6 +670,13 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   if (!navigationQueueRef.current) {
     navigationQueueRef.current = createNavigationQueue();
   }
+  const goToCfiWithoutHistory = useCallback((cfi: string) => {
+    progressTrackingGuardUntilRef.current = Math.max(
+      progressTrackingGuardUntilRef.current,
+      Date.now() + PROGRAMMATIC_NAV_GUARD_MS,
+    );
+    foliateRef.current?.goToCFI(cfi);
+  }, []);
 
   // Unified navigation function that records history
   const navigateToCfi = useCallback(
@@ -694,15 +701,11 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
       }
 
       console.log("[ReaderView] Navigating to CFI:", cfi);
-      progressTrackingGuardUntilRef.current = Math.max(
-        progressTrackingGuardUntilRef.current,
-        Date.now() + PROGRAMMATIC_NAV_GUARD_MS,
-      );
       const queue = navigationQueueRef.current;
       if (!queue) return Promise.resolve();
-      return queue.enqueue(() => foliateRef.current?.goToCFI(cfi));
+      return queue.enqueue(() => goToCfiWithoutHistory(cfi));
     },
-    [tabId, readerTab, pushHistory],
+    [tabId, readerTab, pushHistory, goToCfiWithoutHistory],
   );
 
   const retireSearchSession = useCallback(
@@ -719,9 +722,9 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   );
 
   useEffect(() => {
-    setGoToCfiFn(() => navigateToCfi);
+    setGoToCfiFn(() => goToCfiWithoutHistory);
     return () => setGoToCfiFn(null);
-  }, [navigateToCfi, setGoToCfiFn]);
+  }, [goToCfiWithoutHistory, setGoToCfiFn]);
 
   const navigateToReaderLocation = useCallback(
     (location: string) => {
@@ -875,6 +878,13 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
     loading: boolean;
   } | null>(null);
   const [selectedCharacterName, setSelectedCharacterName] = useState<string | null>(null);
+  const [selectedCharacterAnchor, setSelectedCharacterAnchor] = useState<DictionaryAnchor | null>(
+    null,
+  );
+  const selectedCharacterProfile =
+    selectedCharacterName && characterProfiles
+      ? characterProfiles[selectedCharacterName.toLocaleLowerCase()]
+      : undefined;
   const [searchResults, setSearchResults] = useState<number>(0);
   const [searchIndex, setSearchIndex] = useState<number>(0);
   const searchStartCfiRef = useRef<string | null>(null);
@@ -3210,7 +3220,10 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
                 onLookupWord={(word, anchor) =>
                   void handleDictionaryLookup(word, getDictionaryPopoverPosition(anchor))
                 }
-                onLookupCharacter={(name) => setSelectedCharacterName(name)}
+                onLookupCharacter={(name, anchor) => {
+                  setSelectedCharacterAnchor(anchor ?? null);
+                  setSelectedCharacterName(name);
+                }}
                 onCharacterLensStatus={setCharacterLensStatus}
               />
             ) : isLoading ? (
@@ -3341,37 +3354,26 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
             {selectedCharacterName && characterProfiles && (
               <CharacterLensPopover
                 profile={
-                  characterProfiles[selectedCharacterName.toLocaleLowerCase()] ?? {
-                    name: selectedCharacterName,
-                    aliases: [],
-                    identity: "",
-                    appearances: [],
-                    updatedAt: 0,
-                  }
+                  selectedCharacterProfile
+                    ? {
+                        ...selectedCharacterProfile,
+                        appearances: selectedCharacterProfile.appearances.filter(
+                          (appearance) => appearance.chapterIndex <= currentSectionIndex,
+                        ),
+                      }
+                    : {
+                        name: selectedCharacterName,
+                        aliases: [],
+                        identity: "",
+                        appearances: [],
+                        updatedAt: 0,
+                      }
                 }
-                onNavigate={async (chapterIndex, cfi) => {
-                  if (cfi) {
-                    navigateToCfi(cfi);
-                  } else {
-                    if (readerTab?.currentCfi) {
-                      pushHistory(tabId, {
-                        cfi: readerTab.currentCfi,
-                        chapterIndex: readerTab.chapterIndex,
-                        chapterTitle: readerTab.chapterTitle,
-                      });
-                    }
-                    const profile = characterProfiles[selectedCharacterName.toLocaleLowerCase()];
-                    const located = profile
-                      ? await foliateRef.current?.goToCharacter(chapterIndex, [
-                          profile.name,
-                          ...profile.aliases,
-                        ])
-                      : false;
-                    if (!located) foliateRef.current?.goToIndex(chapterIndex);
-                  }
+                position={getDictionaryPopoverPosition(selectedCharacterAnchor ?? undefined)}
+                onClose={() => {
                   setSelectedCharacterName(null);
+                  setSelectedCharacterAnchor(null);
                 }}
-                onClose={() => setSelectedCharacterName(null)}
               />
             )}
           </div>

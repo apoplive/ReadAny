@@ -5,13 +5,14 @@ import { wrappedFoliateView } from "@/hooks/reader/useFoliateView";
 import { usePagination } from "@/hooks/reader/usePagination";
 import { readingContextService } from "@/lib/ai/reading-context-service";
 import {
-  injectCharacterLensAnnotations,
+  type CharacterLensAnchor,
+  injectCharacterLensAnnotationsAsync,
   installCharacterLensClickHandler,
   removeCharacterLensAnnotations,
 } from "@/lib/character/character-lens-injector";
 import {
   type WordLensAnchor,
-  injectWordLensAnnotations,
+  injectWordLensAnnotationsAsync,
   installWordLensClickHandler,
   removeWordLensAnnotations,
 } from "@/lib/dictionary/word-lens-injector";
@@ -66,29 +67,43 @@ type IdleWindow = Window & {
   cancelIdleCallback?: (handle: number) => void;
 };
 
+let backgroundLensQueue: Promise<void> = Promise.resolve();
+
+function waitForRenderOpportunity(): Promise<void> {
+  const idleWindow = window as IdleWindow;
+  if (idleWindow.requestIdleCallback) {
+    return new Promise((resolve) => {
+      idleWindow.requestIdleCallback?.(() => resolve(), { timeout: 120 });
+    });
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeout);
+      resolve();
+    };
+    const timeout = window.setTimeout(finish, 50);
+    window.requestAnimationFrame(finish);
+  });
+}
+
 function scheduleIdleTask(task: () => Promise<void> | void, delay = 0): () => void {
   let cancelled = false;
-  let idleHandle: number | undefined;
-  const idleWindow = window as IdleWindow;
-  const run = () => {
-    if (cancelled) return;
-    const execute = () => {
-      if (cancelled) return;
-      void Promise.resolve()
-        .then(task)
-        .catch((error) => console.warn("[Reader] Background lens task failed:", error));
-    };
-    if (idleWindow.requestIdleCallback) {
-      idleHandle = idleWindow.requestIdleCallback(execute, { timeout: 1200 });
-    } else {
-      execute();
-    }
-  };
-  const timeoutHandle = window.setTimeout(run, delay);
+  const timeoutHandle = window.setTimeout(() => {
+    backgroundLensQueue = backgroundLensQueue
+      .then(async () => {
+        if (cancelled) return;
+        await waitForRenderOpportunity();
+        if (cancelled) return;
+        await task();
+      })
+      .catch((error) => console.warn("[Reader] Background lens task failed:", error));
+  }, delay);
   return () => {
     cancelled = true;
     window.clearTimeout(timeoutHandle);
-    if (idleHandle !== undefined) idleWindow.cancelIdleCallback?.(idleHandle);
   };
 }
 
@@ -812,7 +827,6 @@ export interface FoliateViewerHandle {
   goToFraction: (fraction: number) => void;
   goToCFI: (cfi: string) => Promise<void>;
   goToIndex: (index: number) => void;
-  goToCharacter: (index: number, names: string[]) => Promise<boolean>;
   highlightCFITemporarily: (cfi: string, duration?: number) => void;
   // biome-ignore lint: foliate-js annotation format
   addAnnotation: (annotation: any, remove?: boolean) => void;
@@ -876,7 +890,7 @@ interface FoliateViewerProps {
   onToggleToc?: () => void;
   onToggleChat?: () => void;
   onLookupWord?: (word: string, anchor?: WordLensAnchor) => void;
-  onLookupCharacter?: (name: string) => void;
+  onLookupCharacter?: (name: string, anchor?: CharacterLensAnchor) => void;
   onCharacterLensStatus?: (status: CharacterLensAnalysisStatus) => void;
 }
 
@@ -999,7 +1013,13 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           removeWordLensAnnotations(doc);
           return;
         }
-        injectWordLensAnnotations(doc, glossary, state.wordLensLevel, 56);
+        await injectWordLensAnnotationsAsync(
+          doc,
+          glossary,
+          state.wordLensLevel,
+          56,
+          () => !doc.defaultView || !doc.body?.isConnected,
+        );
       },
       [bookKey, mapWordLensAnchorToWindow],
     );
@@ -1020,7 +1040,9 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
 
     const refreshCharacterLensDoc = useCallback(
       async (doc: Document): Promise<number> => {
-        installCharacterLensClickHandler(doc, (name) => onLookupCharacterRef.current?.(name));
+        installCharacterLensClickHandler(doc, (name, anchor) =>
+          onLookupCharacterRef.current?.(name, mapWordLensAnchorToWindow(doc, anchor)),
+        );
         const { useCharacterLensStore } = await import("@readany/core/stores/character-lens-store");
         const store = useCharacterLensStore.getState();
         if (!store.isEnabledForBook(bookKey)) {
@@ -1032,7 +1054,12 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           removeCharacterLensAnnotations(doc);
           return 0;
         }
-        return injectCharacterLensAnnotations(doc, profiles, 80);
+        return injectCharacterLensAnnotationsAsync(
+          doc,
+          profiles,
+          80,
+          () => !doc.defaultView || !doc.body?.isConnected,
+        );
       },
       [bookKey],
     );
@@ -1880,44 +1907,6 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         goToIndex: (index: number) => {
           viewRef.current?.goTo(index);
         },
-        goToCharacter: async (index: number, names: string[]) => {
-          const view = viewRef.current;
-          const normalizedNames = names.map((name) => name.trim()).filter(Boolean);
-          if (!view || normalizedNames.length === 0) return false;
-          try {
-            await view.goTo(index);
-            const contents = getRendererContents(view);
-            const content =
-              contents.find((item) => item.index === index) ??
-              contents.find((item) => item.doc) ??
-              null;
-            const doc = content?.doc as Document | undefined;
-            if (!doc?.body) return false;
-            const { findCharacterNameMatch } = await import(
-              "@readany/core/services/character-lens-service"
-            );
-            const detection = {
-              name: normalizedNames[0],
-              aliases: normalizedNames.slice(1),
-              identity: "",
-            };
-            const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
-            while (walker.nextNode()) {
-              const node = walker.currentNode as Text;
-              const match = findCharacterNameMatch(detection, node.nodeValue || "");
-              if (!match) continue;
-              const range = doc.createRange();
-              range.setStart(node, match.start);
-              range.setEnd(node, match.end);
-              const cfi = view.getCFI(index, range);
-              if (cfi) await view.goTo(cfi);
-              return Boolean(cfi);
-            }
-          } catch (err) {
-            console.warn("[goToCharacter] Failed to locate character:", err);
-          }
-          return false;
-        },
         highlightCFITemporarily: (cfi: string, duration = 1000) => {
           const view = viewRef.current;
           console.log("[highlightCFITemporarily] Called with CFI:", cfi);
@@ -2415,8 +2404,12 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           }
           const { useSettingsStore } = await import("@/stores/settings-store");
           const aiConfig = useSettingsStore.getState().aiConfig;
-          const { analyzeCharactersWithAI, findCharacterAppearances, findCharacterNameMatch } =
-            await import("@readany/core/services/character-lens-service");
+          const {
+            analyzeCharactersWithAI,
+            detectCharactersWithVectorIndex,
+            findCharacterAppearances,
+            findCharacterNameMatch,
+          } = await import("@readany/core/services/character-lens-service");
           const { saveCharacterLensNote: saveCharacterNote } = await import(
             "@readany/core/services/lens-note-service"
           );
@@ -2450,20 +2443,30 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           };
 
           const knownProfiles = store.getBookProfiles(bookKey);
-          const detections = await analyzeCharactersWithAI(aiConfig, {
-            bookTitle:
-              typeof bookDoc.metadata.title === "string"
-                ? bookDoc.metadata.title
-                : Object.values(bookDoc.metadata.title)[0] || bookKey,
-            chapterIndex: sectionIndex,
-            chapterTitle,
+          let detections = await detectCharactersWithVectorIndex({
+            bookId: bookKey,
+            sectionIndex,
             chapterText,
             knownProfiles,
-            chapterTitles: Array.from({ length: sectionIndex + 1 }, (_, index) => ({
-              index,
-              title: titleForIndex(index),
-            })),
           });
+          let analysisSource: "vector" | "chapter-ai" = "vector";
+          if (detections === null) {
+            analysisSource = "chapter-ai";
+            detections = await analyzeCharactersWithAI(aiConfig, {
+              bookTitle:
+                typeof bookDoc.metadata.title === "string"
+                  ? bookDoc.metadata.title
+                  : Object.values(bookDoc.metadata.title)[0] || bookKey,
+              chapterIndex: sectionIndex,
+              chapterTitle,
+              chapterText,
+              knownProfiles,
+              chapterTitles: Array.from({ length: sectionIndex + 1 }, (_, index) => ({
+                index,
+                title: titleForIndex(index),
+              })),
+            });
+          }
           onCharacterLensStatusRef.current?.({
             phase: "analyzing",
             sectionIndex,
@@ -2550,6 +2553,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           console.log("[CharacterLens] Analysis complete", {
             bookKey,
             sectionIndex,
+            source: analysisSource,
             detected: detections.length,
             characters: characterCount,
             annotations: annotationCount,
@@ -2666,8 +2670,8 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           }
         })();
 
-        scheduleWordLens(detail.doc as Document, 300);
-        scheduleCharacterLens(detail.doc as Document, detail.index ?? 0, 700);
+        scheduleWordLens(detail.doc as Document, 900);
+        scheduleCharacterLens(detail.doc as Document, detail.index ?? 0, 1400);
       },
       [
         appTheme,

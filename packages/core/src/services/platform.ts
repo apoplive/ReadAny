@@ -41,6 +41,11 @@ export interface FileTransferOptions {
   onProgress?: (loaded: number, total: number) => void;
 }
 
+export interface BrowserSession {
+  userAgent: string;
+  cookie: string;
+}
+
 export interface UpdateInfo {
   version: string;
   notes?: string;
@@ -99,6 +104,8 @@ export interface IPlatformService {
 
   // ---- Network (for scenarios requiring custom headers) ----
   fetch(url: string, options?: FetchOptions): Promise<Response>;
+  /** Establish a browser-authenticated session for sites that require a WebView challenge. */
+  establishWebSession?(url: string): Promise<BrowserSession>;
   downloadFile?(url: string, filePath: string, options?: FileTransferOptions): Promise<void>;
   uploadFile?(url: string, filePath: string, options?: FileTransferOptions): Promise<void>;
   createWebSocket(url: string, options?: WebSocketOptions): Promise<IWebSocket>;

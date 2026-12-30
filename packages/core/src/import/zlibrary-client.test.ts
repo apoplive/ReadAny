@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { ZLibraryClient, type ZLibraryError } from "./zlibrary-client";
+import {
+  ZLibraryClient,
+  type ZLibraryError,
+  discoverZLibraryBaseUrl,
+  resolveZLibraryBaseUrl,
+} from "./zlibrary-client";
 
 const bookPayload = {
   success: 1,
@@ -121,5 +126,35 @@ describe("ZLibraryClient", () => {
     await expect(
       client.resolveDownloadLink({ id: "123", hash: "book-hash", title: "", author: "" }),
     ).rejects.toEqual(expect.objectContaining<Partial<ZLibraryError>>({ reason: "quota" }));
+  });
+
+  it("skips blocked mirrors whose health endpoint reports a false success", async () => {
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.startsWith("https://z-lib.gd/")) {
+        return new Response(JSON.stringify({ success: 1, books: [] }), { status: 200 });
+      }
+      return new Response("<html><title>Just a moment...</title><body>DiamWall</body></html>", {
+        status: 200,
+      });
+    });
+
+    await expect(discoverZLibraryBaseUrl(fetcher)).resolves.toBe("https://z-lib.gd");
+    expect(fetcher).toHaveBeenCalledWith(
+      "https://z-lib.gd/eapi/book/most-popular",
+      expect.objectContaining({ method: "GET" }),
+    );
+  });
+
+  it("replaces a stale preferred mirror with a working one", async () => {
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.startsWith("https://z-lib.fo/")) {
+        return new Response(JSON.stringify({ success: 1, books: [] }), { status: 200 });
+      }
+      return new Response("Just a moment...", { status: 403 });
+    });
+
+    await expect(resolveZLibraryBaseUrl("https://z-library.sk", fetcher)).resolves.toBe(
+      "https://z-lib.fo",
+    );
   });
 });

@@ -53,6 +53,34 @@ describe("Wenku8Client", () => {
     await expect(client.page(WENKU8_SOURCE_URL)).rejects.toMatchObject({ reason: "blocked" });
   });
 
+  it("establishes a browser session after a challenge and reuses its credentials", async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response("<html><title>Just a moment...</title></html>", {
+          status: 403,
+          headers: { "cf-mitigated": "challenge" },
+        }),
+      )
+      .mockResolvedValueOnce(gbkResponse(listHtml));
+    const sessionProvider = vi.fn(async () => ({
+      userAgent: "Browser Agent",
+      cookie: "cf_clearance=clearance-token",
+    }));
+    const client = new Wenku8Client(fetcher, sessionProvider);
+
+    const page = await client.page(WENKU8_SOURCE_URL);
+
+    expect(sessionProvider).toHaveBeenCalledOnce();
+    expect(page.books).toHaveLength(1);
+    expect(fetcher.mock.calls[1]?.[1]).toMatchObject({
+      headers: expect.objectContaining({
+        Cookie: "cf_clearance=clearance-token",
+        "User-Agent": "Browser Agent",
+      }),
+    });
+  });
+
   it("loads the built-in catalog without reading a custom JSON source", async () => {
     const fetcher = vi.fn(async () => gbkResponse(listHtml));
     const client = new Wenku8Client(fetcher);
@@ -60,7 +88,7 @@ describe("Wenku8Client", () => {
     const page = await client.page(WENKU8_SOURCE_URL);
 
     expect(fetcher).toHaveBeenCalledWith(
-      "https://www.wenku8.cc/modules/article/articlelist.php?page=1",
+      "https://www.wenku8.net/modules/article/articlelist.php?page=1",
       expect.objectContaining({ timeoutMs: 30_000 }),
     );
     expect(page.books[0]).toMatchObject({

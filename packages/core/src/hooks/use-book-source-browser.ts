@@ -74,6 +74,8 @@ export function useBookSourceBrowser(): UseBookSourceBrowserResult {
     setErrorReason(null);
   }, []);
 
+  const clearError = useCallback(() => setErrorReason(null), []);
+
   const connect = useCallback(
     async (nextAdapter: BookSourceAdapter) => {
       const href = nextAdapter.defaultHref;
@@ -154,7 +156,7 @@ export function useBookSourceBrowser(): UseBookSourceBrowserResult {
     back,
     reload,
     download,
-    clearError: () => setErrorReason(null),
+    clearError,
     reset,
   };
 }

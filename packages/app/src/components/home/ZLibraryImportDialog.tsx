@@ -27,6 +27,7 @@ import {
   ZLIBRARY_DEFAULT_URL,
   createZLibrarySourceAdapter,
   discoverZLibraryBaseUrl,
+  resolveZLibraryBaseUrl,
 } from "@readany/core/import/zlibrary-client";
 import { getPlatformService } from "@readany/core/services/platform";
 import { join, tempDir } from "@tauri-apps/api/path";
@@ -139,8 +140,7 @@ export function ZLibraryImportDialog({ onClose }: { onClose: () => void }) {
     reset,
   } = useBookSourceBrowser();
   const busy = browsing || importing || discovering;
-  const formControlsDisabled =
-    importing || discovering || (browsing && !autoConnecting && !manualConnecting);
+  const formControlsDisabled = importing || discovering;
   const connectDisabled = importing || discovering || manualConnecting;
   const displayedError = error || (errorReason ? reasonMessage(t, errorReason) : "");
 
@@ -156,7 +156,16 @@ export function ZLibraryImportDialog({ onClose }: { onClose: () => void }) {
     async (config: StoredConfig & { password?: string }) => {
       setError("");
       clearError();
-      const nextBaseUrl = config.baseUrl?.trim() || ZLIBRARY_DEFAULT_URL;
+      let nextBaseUrl = config.baseUrl?.trim() || ZLIBRARY_DEFAULT_URL;
+      try {
+        const resolvedBaseUrl = await resolveZLibraryBaseUrl(nextBaseUrl);
+        if (resolvedBaseUrl !== nextBaseUrl) {
+          nextBaseUrl = resolvedBaseUrl;
+          setBaseUrl(resolvedBaseUrl);
+        }
+      } catch {
+        // Let the connection request surface the final network error.
+      }
       const nextEmail = config.email?.trim() || "";
       const nextUserId = config.userId?.trim() || "";
       const nextUserKey = config.userKey?.trim() || "";

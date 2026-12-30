@@ -5,6 +5,7 @@ mod storage;
 mod sync;
 mod transfer;
 mod vector;
+mod web_session;
 
 use std::sync::Mutex;
 use tauri::Manager;
@@ -108,12 +109,14 @@ pub fn run() {
         .manage(VectorDBState {
             db: Mutex::new(None),
         })
+        .manage(web_session::SessionSignals::default())
         .invoke_handler(tauri::generate_handler![
             calibre_credentials::load_calibre_credentials,
             calibre_credentials::set_calibre_credentials,
             sync::commands::sync_vacuum_into,
             transfer::webdav_upload_file,
             transfer::webdav_download_file,
+            transfer::http_fetch_binary,
             sync::commands::sync_integrity_check,
             sync::commands::sync_hash_file,
             sync::commands::get_local_ip,
@@ -129,6 +132,8 @@ pub fn run() {
             vector::vector_shutdown,
             readany_cli::readany_cli_run,
             get_webview_version,
+            web_session::establish_wenku8_session,
+            web_session::report_wenku8_session,
         ])
         .setup(|app| {
             let app_handle = app.handle().clone();

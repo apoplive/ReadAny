@@ -1,4 +1,5 @@
 export type {
+  BrowserSession,
   DirectoryEntry,
   IPlatformService,
   IDatabase,
@@ -37,6 +38,7 @@ export {
 } from "./dictionary-service";
 export {
   analyzeCharactersWithAI,
+  detectCharactersWithVectorIndex,
   characterNameMatchesText,
   findCharacterAppearances,
 } from "./character-lens-service";

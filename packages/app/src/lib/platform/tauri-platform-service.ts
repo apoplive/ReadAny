@@ -7,10 +7,11 @@
  * All Tauri imports are dynamic so the module graph stays clean in SSR/test contexts.
  */
 import type {
+  BrowserSession,
   DirectoryEntry,
-  FileTransferOptions,
   FetchOptions,
   FilePickerOptions,
+  FileTransferOptions,
   IDatabase,
   IPlatformService,
   IWebSocket,
@@ -82,6 +83,11 @@ export class TauriPlatformService implements IPlatformService {
   readonly platformType = "desktop" as const;
   readonly isMobile = false;
   readonly isDesktop = true;
+
+  async establishWebSession(url: string): Promise<BrowserSession> {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<BrowserSession>("establish_wenku8_session", { url });
+  }
 
   // ---- File system ----
 
@@ -209,14 +215,47 @@ export class TauriPlatformService implements IPlatformService {
   // ---- Network ----
 
   async fetch(url: string, options?: FetchOptions): Promise<Response> {
-    const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http");
     const {
       allowInsecure,
       timeoutMs: _timeoutMs,
-      responseType: _responseType,
-      onDownloadProgress: _onDownloadProgress,
+      responseType,
+      onDownloadProgress,
       ...fetchOptions
     } = options ?? {};
+    if (
+      responseType === "arraybuffer" &&
+      !onDownloadProgress &&
+      (fetchOptions.method ?? "GET").toUpperCase() === "GET"
+    ) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const payload = await invoke<{
+        status: number;
+        contentType: string | null;
+        contentDisposition: string | null;
+        contentLength: number | null;
+        bodyBase64: string;
+      }>("http_fetch_binary", {
+        url,
+        headers: fetchOptions.headers,
+        allowInsecure: Boolean(allowInsecure),
+      });
+      const binary = atob(payload.bodyBase64);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index++) {
+        bytes[index] = binary.charCodeAt(index);
+      }
+      const headers = new Headers();
+      if (payload.contentType) headers.set("content-type", payload.contentType);
+      if (payload.contentDisposition) {
+        headers.set("content-disposition", payload.contentDisposition);
+      }
+      if (payload.contentLength !== null) {
+        headers.set("content-length", String(payload.contentLength));
+      }
+      return new Response(bytes, { status: payload.status, headers });
+    }
+
+    const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http");
     const redirectOptions = fetchOptions.redirect === "error" ? { maxRedirections: 0 } : {};
     const tauriOptions = allowInsecure
       ? ({

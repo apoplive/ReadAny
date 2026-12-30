@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 
+use base64::Engine;
 use tauri::ipc::Channel;
 use tauri_plugin_http::reqwest;
 
@@ -42,6 +43,62 @@ fn to_header_map(headers: &HashMap<String, String>) -> reqwest::header::HeaderMa
 pub struct TransferProgress {
     loaded: u64,
     total: u64,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BinaryHttpResponse {
+    status: u16,
+    content_type: Option<String>,
+    content_disposition: Option<String>,
+    content_length: Option<u64>,
+    body_base64: String,
+}
+
+fn ascii_header_value(value: &reqwest::header::HeaderValue) -> String {
+    String::from_utf8_lossy(value.as_bytes())
+        .chars()
+        .map(|character| if character.is_ascii() { character } else { '?' })
+        .collect()
+}
+
+/// Fetch a binary response in Rust and return it through Tauri IPC. This avoids
+/// browser-header restrictions and CORS failures for download hosts that send
+/// raw UTF-8 filenames in Content-Disposition.
+#[tauri::command(async)]
+pub async fn http_fetch_binary(
+    url: String,
+    headers: HashMap<String, String>,
+    allow_insecure: Option<bool>,
+) -> Result<BinaryHttpResponse, String> {
+    let client = build_client(allow_insecure)?;
+    let response = client
+        .get(&url)
+        .headers(to_header_map(&headers))
+        .send()
+        .await
+        .map_err(|error| format!("HTTP binary request failed: {error}"))?;
+    let status = response.status().as_u16();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .map(ascii_header_value);
+    let content_disposition = response
+        .headers()
+        .get(reqwest::header::CONTENT_DISPOSITION)
+        .map(ascii_header_value);
+    let content_length = response.content_length();
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|error| format!("HTTP binary response failed: {error}"))?;
+    Ok(BinaryHttpResponse {
+        status,
+        content_type,
+        content_disposition,
+        content_length,
+        body_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+    })
 }
 
 /// Same retry policy as the JS layer: retry transient failures (network

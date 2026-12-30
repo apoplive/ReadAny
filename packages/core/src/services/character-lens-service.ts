@@ -1,5 +1,6 @@
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import { createChatModel } from "../ai/llm-provider";
+import { search as searchVectorIndex } from "../rag/search";
 import type {
   CharacterAppearance,
   CharacterLensProfile,
@@ -20,6 +21,69 @@ export interface AnalyzeCharactersInput {
   chapterText: string;
   knownProfiles: CharacterLensProfile[];
   chapterTitles: Array<{ index: number; title: string }>;
+}
+
+export interface VectorCharacterDetectionInput {
+  bookId: string;
+  sectionIndex: number;
+  chapterText: string;
+  knownProfiles: CharacterLensProfile[];
+}
+
+type VectorCharacterSearch = (query: {
+  bookId: string;
+  query: string;
+  mode: "vector";
+  topK: number;
+  threshold: number;
+}) => Promise<
+  Array<{
+    chunk: {
+      chapterIndex: number;
+      content: string;
+    };
+  }>
+>;
+
+/**
+ * Use the book's semantic index to match already-known characters without
+ * sending every chapter through the chat model. Results from unread chapters
+ * are always discarded, including when the full book was vectorized.
+ */
+export async function detectCharactersWithVectorIndex(
+  input: VectorCharacterDetectionInput,
+  vectorSearch: VectorCharacterSearch = searchVectorIndex,
+): Promise<CharacterDetection[] | null> {
+  if (!input.knownProfiles.length) return null;
+  const profileQuery = input.knownProfiles
+    .map((profile) => [profile.name, ...profile.aliases, profile.identity].join(" "))
+    .join("\n");
+  let results: Awaited<ReturnType<VectorCharacterSearch>>;
+  try {
+    results = await vectorSearch({
+      bookId: input.bookId,
+      query: `${profileQuery}\n${input.chapterText.slice(0, 1200)}`,
+      mode: "vector",
+      topK: 80,
+      threshold: 0.2,
+    });
+  } catch {
+    return null;
+  }
+
+  const readPassages = results
+    .filter((result) => result.chunk.chapterIndex <= input.sectionIndex)
+    .map((result) => result.chunk.content);
+  const evidence = [input.chapterText, ...readPassages].join("\n");
+  return input.knownProfiles
+    .filter((profile) =>
+      [profile.name, ...profile.aliases].some((name) => characterNameMatchesText(name, evidence)),
+    )
+    .map((profile) => ({
+      name: profile.name,
+      aliases: profile.aliases,
+      identity: profile.identity,
+    }));
 }
 
 export function responseText(content: unknown): string {

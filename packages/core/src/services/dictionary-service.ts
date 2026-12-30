@@ -21,13 +21,18 @@ const DICTIONARY_DIR = "dictionaries";
 const REMOTE_DICTIONARY_DIR = "/readany/sync/dictionaries";
 const packCache = new Map<string, DictionaryEntry[]>();
 const lookupCache = new Map<string, DictionaryLookupResult | null>();
+let glossaryCache: Promise<Map<string, string>> | null = null;
 const MAX_LOOKUP_CACHE_ENTRIES = 256;
 
 function clearLookupCache(): void {
   lookupCache.clear();
+  glossaryCache = null;
 }
 
-function cacheLookup(key: string, result: DictionaryLookupResult | null): DictionaryLookupResult | null {
+function cacheLookup(
+  key: string,
+  result: DictionaryLookupResult | null,
+): DictionaryLookupResult | null {
   if (lookupCache.size >= MAX_LOOKUP_CACHE_ENTRIES) {
     const oldest = lookupCache.keys().next().value;
     if (oldest) lookupCache.delete(oldest);
@@ -353,7 +358,6 @@ export async function syncDictionaryPacks(
         console.warn(`[DictionarySync] Failed to upload ${dictionary.name}:`, error);
       }
     }
-
   }
 
   for (const file of remoteFiles) {
@@ -460,7 +464,7 @@ function compactGloss(definition: string): string {
   return line.length > 72 ? `${line.slice(0, 69)}…` : line;
 }
 
-export async function getWordLensGlossary(): Promise<Map<string, string>> {
+async function buildWordLensGlossary(): Promise<Map<string, string>> {
   const glossary = new Map<string, string>();
   for (const entry of await loadInstalledEntries()) {
     const word = normalizeWord(entry.word);
@@ -470,6 +474,16 @@ export async function getWordLensGlossary(): Promise<Map<string, string>> {
     if (!glossary.has(word)) glossary.set(word, gloss);
   }
   return glossary;
+}
+
+export async function getWordLensGlossary(): Promise<Map<string, string>> {
+  if (!glossaryCache) {
+    glossaryCache = buildWordLensGlossary().catch((error) => {
+      glossaryCache = null;
+      throw error;
+    });
+  }
+  return glossaryCache;
 }
 
 export function getWordLensMinLength(level: WordLensLevel): number {

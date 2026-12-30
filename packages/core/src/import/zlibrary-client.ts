@@ -8,18 +8,22 @@ import type {
 import { BookSourceError } from "./book-source";
 import type { BookFormat, DownloadedBook } from "./opds-client";
 
-export const ZLIBRARY_DEFAULT_URL = "https://z-library.sk";
+export const ZLIBRARY_DEFAULT_URL = "https://z-lib.gd";
 export const ZLIBRARY_MIRRORS = [
-  "https://z-library.sk",
+  "https://z-lib.gd",
+  "https://z-lib.fo",
+  "https://librella.fi",
+  "https://z-lib.gl",
   "https://1lib.sk",
+  "https://z-library.sk",
   "https://z-library.im",
   "https://z-library.website",
   "https://z-lib.fm",
-  "https://z-lib.gd",
-  "https://z-lib.gl",
   "https://z-lib.bz",
   "https://z-library.la",
 ] as const;
+
+const ZLIBRARY_PROBE_PATH = "/eapi/book/most-popular";
 
 const MAX_DOWNLOAD_BYTES = 300 * 1024 * 1024;
 const PAGE_LIMIT = 30;
@@ -290,22 +294,56 @@ function pageFromBookPayload(
   return { items, hasMore };
 }
 
-export async function discoverZLibraryBaseUrl(fetcher: Fetcher = defaultFetcher): Promise<string> {
-  for (const baseUrl of ZLIBRARY_MIRRORS) {
+async function isUsableZLibraryBaseUrl(baseUrl: string, fetcher: Fetcher): Promise<boolean> {
+  try {
+    const base = normalizeBaseUrl(baseUrl);
+    const endpoint = `${base.href.replace(/\/$/, "")}${ZLIBRARY_PROBE_PATH}`;
+    const response = await fetcher(endpoint, {
+      method: "GET",
+      headers: { Accept: "application/json", "User-Agent": USER_AGENT },
+      timeoutMs: 7000,
+    });
+    if (!response.ok) return false;
+    const text = await response.text();
+    if (looksLikeBlockedPage(text)) return false;
+    const data = JSON.parse(text) as unknown;
+    if (!data || typeof data !== "object" || Array.isArray(data)) return false;
+    const record = data as JsonRecord;
+    return asNumber(record.success) === 1 && Array.isArray(record.books);
+  } catch {
+    return false;
+  }
+}
+
+export async function resolveZLibraryBaseUrl(
+  preferred?: string,
+  fetcher: Fetcher = defaultFetcher,
+): Promise<string> {
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  const addCandidate = (value: string | undefined) => {
     try {
-      const response = await fetcher(`${baseUrl}/eapi/info/ok`, {
-        method: "GET",
-        headers: { "User-Agent": USER_AGENT },
-        timeoutMs: 7000,
-      });
-      if (!response.ok) continue;
-      const data = parseJson(await response.text());
-      if (asNumber(data.success) === 1) return baseUrl;
+      const base = normalizeBaseUrl(value);
+      const href = base.href.replace(/\/$/, "");
+      if (!seen.has(href)) {
+        seen.add(href);
+        candidates.push(href);
+      }
     } catch {
-      // Try the next known mirror.
+      // Ignore invalid custom input and continue with known mirrors.
     }
+  };
+  addCandidate(preferred);
+  for (const mirror of ZLIBRARY_MIRRORS) addCandidate(mirror);
+
+  for (const candidate of candidates) {
+    if (await isUsableZLibraryBaseUrl(candidate, fetcher)) return candidate;
   }
   throw new ZLibraryError("http");
+}
+
+export async function discoverZLibraryBaseUrl(fetcher: Fetcher = defaultFetcher): Promise<string> {
+  return resolveZLibraryBaseUrl(undefined, fetcher);
 }
 
 function defaultFetcher(url: string, options?: FetchOptions): Promise<Response> {
@@ -643,6 +681,7 @@ export class ZLibraryClient {
       method: "GET",
       headers: { Referer: `${this.base.origin}/` },
       timeoutMs: 120000,
+      responseType: "arraybuffer",
     });
     if (!response.ok) {
       throw new ZLibraryError(errorReason(response.status, "", "download"));
