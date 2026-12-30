@@ -41,7 +41,9 @@ export interface FetchFeedResult {
 
 const DEFAULT_UA =
   "Mozilla/5.0 (compatible; ReadAny/1.0; +https://github.com/codedogQBY/ReadAny)";
-const FETCH_TIMEOUT_MS = 30_000;
+const FETCH_TIMEOUT_MS = 15_000;
+/** How many feeds to fetch at once. Keeps the host happy without being serial. */
+const FETCH_CONCURRENCY = 4;
 
 function stableId(input: string): string {
   // djb2 — stable across platforms, good enough for ids.
@@ -332,10 +334,29 @@ export async function cleanupOrphanRssBooks(): Promise<number> {
 /** Fetch every subscribed feed (sequentially — gentle on the network/host). */
 export async function fetchAllFeeds(): Promise<FetchFeedResult[]> {
   const feeds = await getFeeds();
-  const results: FetchFeedResult[] = [];
-  for (const feed of feeds) {
-    results.push(await fetchFeed(feed));
-  }
+  const results: FetchFeedResult[] = new Array(feeds.length);
+  let next = 0;
+  // Fetch several feeds at once. Serially, N feeds each waiting on their own
+  // article fetches can take many minutes and looks like a hang.
+  const workers = new Array(Math.min(FETCH_CONCURRENCY, feeds.length)).fill(0).map(async () => {
+    for (;;) {
+      const index = next++;
+      if (index >= feeds.length) return;
+      try {
+        results[index] = await fetchFeed(feeds[index]);
+      } catch (err) {
+        results[index] = {
+          feedId: feeds[index].id,
+          title: feeds[index].title,
+          newArticles: 0,
+          generated: 0,
+          failed: 0,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+  });
+  await Promise.all(workers);
   // Sweep away any per-article books left by the pre-rolling-book model.
   await cleanupOrphanRssBooks().catch(() => undefined);
   return results;
