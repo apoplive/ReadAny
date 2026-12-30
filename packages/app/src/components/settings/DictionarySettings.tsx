@@ -1,14 +1,21 @@
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { useAppStore } from "@/stores/app-store";
 import {
+  type WordLensLevel,
   getPlatformService,
+  installDictionaryDirectory,
   installDictionaryFiles,
   removeInstalledDictionary,
-  type WordLensLevel,
 } from "@readany/core";
 import { useDictionaryStore } from "@readany/core/stores/dictionary-store";
-import { BookOpen, Loader2, Trash2, Upload } from "lucide-react";
+import { BookOpen, FolderOpen, Loader2, Trash2, Upload } from "lucide-react";
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -52,7 +59,7 @@ export function DictionarySettingsSection() {
         filters: [
           {
             name: t("dictionary.fileFilter", "词典文件"),
-            extensions: ["ifo", "idx", "dict", "dz", "syn", "json", "tsv", "txt"],
+            extensions: ["ifo", "idx", "dict", "dz", "syn", "mdx", "json", "tsv", "txt"],
           },
         ],
       });
@@ -79,6 +86,31 @@ export function DictionarySettingsSection() {
     }
   }, [t]);
 
+  const handleImportDirectory = useCallback(async () => {
+    setMessage(null);
+    setImporting(true);
+    try {
+      const platform = getPlatformService();
+      if (!platform.pickDirectory || !platform.listDirectory) {
+        throw new Error(t("dictionary.directoryUnsupported", "当前平台不支持选择词典目录"));
+      }
+      const root = await platform.pickDirectory();
+      if (!root) return;
+      const installed = await installDictionaryDirectory(root);
+      setMessage(
+        t("dictionary.imported", "已导入 {{count}} 部词典：{{names}}", {
+          count: installed.length,
+          names: installed.map((item) => item.name).join("、"),
+        }),
+      );
+    } catch (error) {
+      console.error("[Dictionary] Directory import failed:", error);
+      setMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setImporting(false);
+    }
+  }, [t]);
+
   const handleRemove = useCallback(async (id: string) => {
     try {
       await removeInstalledDictionary(id);
@@ -96,27 +128,45 @@ export function DictionarySettingsSection() {
             {t("dictionary.title", "词典与单词透镜")}
           </h2>
           <p className="mt-1 text-xs text-muted-foreground">
-            {t(
-              "dictionary.desc",
-              "导入合法词典后在难词上方显示简短释义，点击词语可查看完整释义。",
-            )}
+            {t("dictionary.desc", "导入合法词典后在难词上方显示简短释义，点击词语可查看完整释义。")}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void handleImport()}
-          disabled={importing}
-          className="flex shrink-0 items-center gap-1 rounded-md bg-primary px-2.5 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
-        >
-          {importing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
-          {t("dictionary.import", "导入")}
-        </button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {getPlatformService().pickDirectory && (
+            <button
+              type="button"
+              onClick={() => void handleImportDirectory()}
+              disabled={importing}
+              className="flex items-center gap-1 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-50"
+            >
+              {importing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <FolderOpen className="h-3.5 w-3.5" />
+              )}
+              {t("dictionary.importDirectory", "导入目录")}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void handleImport()}
+            disabled={importing}
+            className="flex items-center gap-1 rounded-md bg-primary px-2.5 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+          >
+            {importing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Upload className="h-3.5 w-3.5" />
+            )}
+            {t("dictionary.import", "导入文件")}
+          </button>
+        </div>
       </div>
 
       <p className="mb-3 text-[11px] leading-5 text-muted-foreground">
         {t(
           "dictionary.formats",
-          "支持 StarDict（请同时选择同名 .ifo、.idx、.dict/.dict.dz，可为 .syn）、JSON 与 TSV/TXT。",
+          "支持 StarDict（同名 .ifo、.idx、.dict/.dict.dz，可为 .syn）、MDX、JSON、TSV/TXT；桌面端可递归导入整个词典目录。",
         )}
       </p>
 
@@ -154,7 +204,9 @@ export function DictionarySettingsSection() {
       <div className="mt-4 space-y-3 border-t border-border/70 pt-4">
         <div className="flex items-center justify-between gap-3">
           <div>
-            <div className="text-sm text-foreground">{t("dictionary.wordLens", "启用单词透镜")}</div>
+            <div className="text-sm text-foreground">
+              {t("dictionary.wordLens", "启用单词透镜")}
+            </div>
             <div className="text-[11px] text-muted-foreground">
               {currentBookId
                 ? t("dictionary.bookToggle", "仅对当前书籍生效")
@@ -177,7 +229,10 @@ export function DictionarySettingsSection() {
               {t("dictionary.levelDesc", "A1 显示更多提示，C2 仅显示高难词")}
             </div>
           </div>
-          <Select value={wordLensLevel} onValueChange={(value) => setWordLensLevel(value as WordLensLevel)}>
+          <Select
+            value={wordLensLevel}
+            onValueChange={(value) => setWordLensLevel(value as WordLensLevel)}
+          >
             <SelectTrigger className="w-[96px]">
               <SelectValue />
             </SelectTrigger>

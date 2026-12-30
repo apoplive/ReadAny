@@ -7,6 +7,7 @@
  * All Tauri imports are dynamic so the module graph stays clean in SSR/test contexts.
  */
 import type {
+  DirectoryEntry,
   FileTransferOptions,
   FetchOptions,
   FilePickerOptions,
@@ -173,6 +174,27 @@ export class TauriPlatformService implements IPlatformService {
     return result;
   }
 
+  async pickDirectory(): Promise<string | null> {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const result = await open({ directory: true, multiple: false });
+    return typeof result === "string" ? result : null;
+  }
+
+  async listDirectory(path: string): Promise<DirectoryEntry[]> {
+    const [{ readDir }, { join }] = await Promise.all([
+      import("@tauri-apps/plugin-fs"),
+      import("@tauri-apps/api/path"),
+    ]);
+    const entries = await readDir(path);
+    return Promise.all(
+      entries.map(async (entry) => ({
+        name: entry.name,
+        path: await join(path, entry.name),
+        isDirectory: entry.isDirectory,
+      })),
+    );
+  }
+
   // ---- Database ----
 
   async loadDatabase(path: string): Promise<IDatabase> {
@@ -197,11 +219,11 @@ export class TauriPlatformService implements IPlatformService {
     } = options ?? {};
     const redirectOptions = fetchOptions.redirect === "error" ? { maxRedirections: 0 } : {};
     const tauriOptions = allowInsecure
-      ? {
+      ? ({
           ...fetchOptions,
           ...redirectOptions,
           danger: { acceptInvalidCerts: true, acceptInvalidHostnames: true },
-        } as any
+        } as any)
       : { ...fetchOptions, ...redirectOptions };
     try {
       return await tauriFetch(url, tauriOptions);
@@ -231,11 +253,7 @@ export class TauriPlatformService implements IPlatformService {
    * multi-megabyte payloads never cross the webview main thread
    * (plugin-http serializes bodies as JS number arrays, which froze sync).
    */
-  async uploadFile(
-    url: string,
-    filePath: string,
-    options?: FileTransferOptions,
-  ): Promise<void> {
+  async uploadFile(url: string, filePath: string, options?: FileTransferOptions): Promise<void> {
     const { invoke } = await import("@tauri-apps/api/core");
     try {
       await invoke("webdav_upload_file", {
@@ -252,11 +270,7 @@ export class TauriPlatformService implements IPlatformService {
   }
 
   /** Native streaming download to a local path, with progress via channel. */
-  async downloadFile(
-    url: string,
-    filePath: string,
-    options?: FileTransferOptions,
-  ): Promise<void> {
+  async downloadFile(url: string, filePath: string, options?: FileTransferOptions): Promise<void> {
     const { invoke, Channel } = await import("@tauri-apps/api/core");
     const onProgress = options?.onProgress;
     const channel = new Channel<{ loaded: number; total: number }>();

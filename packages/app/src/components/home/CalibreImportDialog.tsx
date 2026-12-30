@@ -57,6 +57,8 @@ function calibreErrorMessage(
       "library.opds.tooLarge",
       "The file is larger than 300 MB and cannot be imported directly.",
     ),
+    quota: t("library.opds.requestFailed", "The request failed. Try again later."),
+    blocked: t("library.opds.requestFailed", "The request failed. Try again later."),
     http: t(
       "library.calibre.requestFailed",
       "The request failed. Check the server address and connection.",

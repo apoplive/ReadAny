@@ -1,4 +1,4 @@
-export type DictionaryFormat = "stardict" | "json" | "tsv";
+export type DictionaryFormat = "stardict" | "mdx" | "json" | "tsv";
 
 export type WordLensLevel = "A1" | "A2" | "B1" | "B2" | "C1" | "C2";
 

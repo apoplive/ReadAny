@@ -13,6 +13,12 @@ export interface FilePickerOptions {
   }>;
 }
 
+export interface DirectoryEntry {
+  name: string;
+  path: string;
+  isDirectory: boolean;
+}
+
 export interface WebSocketOptions {
   headers?: Record<string, string>;
 }
@@ -85,6 +91,8 @@ export interface IPlatformService {
 
   // ---- File picker ----
   pickFile(options?: FilePickerOptions): Promise<string | string[] | null>;
+  pickDirectory?(): Promise<string | null>;
+  listDirectory?(path: string): Promise<DirectoryEntry[]>;
 
   // ---- Database ----
   loadDatabase(path: string): Promise<IDatabase>;

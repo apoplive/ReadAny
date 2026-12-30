@@ -19,12 +19,15 @@ import {
   createOpdsSourceAdapter,
   toBookSourceError,
 } from "@readany/core/import/book-source";
-import { createLightNovelSourceAdapter } from "@readany/core/import/light-novel-source";
+import {
+  WENKU8_SOURCE_URL,
+  createLightNovelSourceAdapter,
+} from "@readany/core/import/light-novel-source";
 import { OPDS_PRESETS, downloadBookFromUrl } from "@readany/core/import/opds-client";
 import { join, tempDir } from "@tauri-apps/api/path";
 import { mkdir, remove, writeFile } from "@tauri-apps/plugin-fs";
 import { ArrowLeft, BookOpen, Globe, Link2, Loader2, Search } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
@@ -80,7 +83,7 @@ function CatalogImportDialog({
   const importBooks = useLibraryStore((state) => state.importBooks);
   const [mode, setMode] = useState<Mode>("catalog");
   const [sourceId, setSourceId] = useState(isLightNovel ? "" : OPDS_PRESETS[0].id);
-  const [address, setAddress] = useState(isLightNovel ? "" : OPDS_PRESETS[0].url);
+  const [address, setAddress] = useState(isLightNovel ? WENKU8_SOURCE_URL : OPDS_PRESETS[0].url);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [query, setQuery] = useState("");
@@ -89,6 +92,7 @@ function CatalogImportDialog({
   const [imported, setImported] = useState<Set<string>>(new Set());
   const [directUrl, setDirectUrl] = useState("");
   const [directBusy, setDirectBusy] = useState(false);
+  const autoConnected = useRef(false);
   const preset = OPDS_PRESETS.find((item) => item.id === sourceId);
   const {
     page,
@@ -126,6 +130,12 @@ function CatalogImportDialog({
     );
   };
 
+  useEffect(() => {
+    if (!isLightNovel || autoConnected.current) return;
+    autoConnected.current = true;
+    void connectSource(createLightNovelSourceAdapter(WENKU8_SOURCE_URL));
+  }, [connectSource, isLightNovel]);
+
   const restartSource = () => {
     reset();
     setError("");
@@ -133,7 +143,7 @@ function CatalogImportDialog({
     setUsername("");
     setPassword("");
     if (isLightNovel) {
-      setAddress("");
+      setAddress(WENKU8_SOURCE_URL);
       setSourceId("");
     } else {
       chooseSource(sourceId);
@@ -237,7 +247,7 @@ function CatalogImportDialog({
             {isLightNovel
               ? t(
                   "library.lightNovel.description",
-                  "连接已获授权的轻小说目录服务，在专用视图中浏览、搜索并下载 EPUB 或 PDF。",
+                  "默认使用 LightNovelReader 同源的轻小说文库，可直接浏览、搜索并下载 EPUB；也可填写自定义目录服务。",
                 )
               : t(
                   "library.opds.description",
@@ -352,12 +362,10 @@ function CatalogImportDialog({
             <Input
               aria-label={
                 isLightNovel
-                  ? t("library.lightNovel.catalogUrl", "轻小说目录 JSON URL")
+                  ? t("library.lightNovel.catalogUrl", "轻小说书源或 JSON 目录 URL")
                   : t("library.opds.catalogUrl", "OPDS 目录 URL")
               }
-              placeholder={
-                isLightNovel ? "https://example.org/light-novels.json" : "https://example.org/opds"
-              }
+              placeholder={isLightNovel ? WENKU8_SOURCE_URL : "https://example.org/opds"}
               value={address}
               onChange={(event) => setAddress(event.target.value)}
               onKeyDown={(event) => {
@@ -365,7 +373,9 @@ function CatalogImportDialog({
               }}
               disabled={busy}
             />
-            {(isLightNovel || preset?.authRequired || sourceId === "custom") && (
+            {((isLightNovel && address.trim() !== WENKU8_SOURCE_URL) ||
+              preset?.authRequired ||
+              sourceId === "custom") && (
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <Input
                   aria-label={t("library.opds.username", "用户名（可选）")}

@@ -57,6 +57,7 @@ import { toast } from "sonner";
 import { CalibreImportDialog } from "./CalibreImportDialog";
 import { OpdsImportDialog } from "./OpdsImportDialog";
 import { LightNovelImportDialog } from "./OpdsImportDialog";
+import { ZLibraryImportDialog } from "./ZLibraryImportDialog";
 
 type ImportState =
   | { phase: "idle" }
@@ -772,6 +773,7 @@ export function DesktopImportActions({ children, align = "end" }: DesktopImportA
   const [calibreOpen, setCalibreOpen] = useState(false);
   const [opdsOpen, setOpdsOpen] = useState(false);
   const [lightNovelOpen, setLightNovelOpen] = useState(false);
+  const [zlibraryOpen, setZlibraryOpen] = useState(false);
   const [browserSource, setBrowserSource] = useState<WebDavImportSource | null>(null);
 
   useEffect(() => {
@@ -978,12 +980,29 @@ export function DesktopImportActions({ children, align = "end" }: DesktopImportA
             </div>
             <ChevronRight className="size-4 text-muted-foreground" />
           </DropdownMenuItem>
+          <DropdownMenuSeparator className="mx-2" />
+          <DropdownMenuItem
+            className="items-center gap-3 rounded-xl px-3 py-2.5"
+            onSelect={(event) => {
+              event.preventDefault();
+              setZlibraryOpen(true);
+            }}
+          >
+            <div className="flex size-7 shrink-0 items-center justify-center text-primary">
+              <BookOpen className="size-4.5" />
+            </div>
+            <div className="min-w-0 flex-1 whitespace-nowrap text-sm font-medium text-foreground">
+              {t("library.zlibrary.menuTitle", "Z-Library 书籍导入")}
+            </div>
+            <ChevronRight className="size-4 text-muted-foreground" />
+          </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
 
       {calibreOpen && <CalibreImportDialog onClose={() => setCalibreOpen(false)} />}
       {opdsOpen && <OpdsImportDialog onClose={() => setOpdsOpen(false)} />}
       {lightNovelOpen && <LightNovelImportDialog onClose={() => setLightNovelOpen(false)} />}
+      {zlibraryOpen && <ZLibraryImportDialog onClose={() => setZlibraryOpen(false)} />}
 
       <DesktopWebDavConnectDialog
         open={temporaryOpen}

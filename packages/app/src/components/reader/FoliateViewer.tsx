@@ -899,6 +899,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
     const onLookupCharacterRef = useRef(onLookupCharacter);
     onLookupCharacterRef.current = onLookupCharacter;
     const characterAnalysisInFlightRef = useRef(new Set<number>());
+    const analyzeCurrentCharacterLensRef = useRef<(() => Promise<void>) | null>(null);
 
     const applyWordLensToDoc = useCallback(
       async (doc: Document) => {
@@ -2182,10 +2183,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         },
         refreshCharacterLens: async () => {
           try {
-            const contents = viewRef.current?.renderer?.getContents?.() ?? [];
-            for (const content of contents) {
-              if (content?.doc) await refreshCharacterLensDoc(content.doc as Document);
-            }
+            await analyzeCurrentCharacterLensRef.current?.();
           } catch (err) {
             console.warn("[refreshCharacterLens] Error:", err);
           }
@@ -2241,9 +2239,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
 
     const analyzeCharacterLensDoc = useCallback(
       async (doc: Document, sectionIndex: number) => {
-        const { useCharacterLensStore } = await import(
-          "@readany/core/stores/character-lens-store"
-        );
+        const { useCharacterLensStore } = await import("@readany/core/stores/character-lens-store");
         const store = useCharacterLensStore.getState();
         if (!store.isEnabledForBook(bookKey)) {
           removeCharacterLensAnnotations(doc);
@@ -2289,9 +2285,8 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           flattenToc(tocItems);
           const sectionHref = bookDoc.sections?.[sectionIndex]?.href?.split("#")[0];
           const chapterTitle =
-            flatToc.find(
-              (item) => sectionHref && item.href?.split("#")[0] === sectionHref,
-            )?.title || `第 ${sectionIndex + 1} 章`;
+            flatToc.find((item) => sectionHref && item.href?.split("#")[0] === sectionHref)
+              ?.title || `第 ${sectionIndex + 1} 章`;
           const titleForIndex = (index: number) => {
             const href = bookDoc.sections?.[index]?.href?.split("#")[0];
             return (
@@ -2321,9 +2316,8 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             const sections = bookDoc.sections ?? [];
             for (let index = 0; index <= sectionIndex && index < sections.length; index++) {
               try {
-                const sectionDoc = index === sectionIndex
-                  ? doc
-                  : await sections[index].createDocument();
+                const sectionDoc =
+                  index === sectionIndex ? doc : await sections[index].createDocument();
                 sectionTexts.push({
                   index,
                   title: titleForIndex(index),
@@ -2368,6 +2362,23 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
       },
       [bookDoc, bookKey, convertTOC, refreshCharacterLensDoc],
     );
+
+    useEffect(() => {
+      analyzeCurrentCharacterLensRef.current = async () => {
+        const contents = viewRef.current?.renderer?.getContents?.() ?? [];
+        for (const content of contents) {
+          if (content?.doc) {
+            await analyzeCharacterLensDoc(
+              content.doc as Document,
+              typeof content.index === "number" ? content.index : 0,
+            );
+          }
+        }
+      };
+      return () => {
+        analyzeCurrentCharacterLensRef.current = null;
+      };
+    }, [analyzeCharacterLensDoc]);
 
     // --- Section load handler ---
     // Use stable ref-based handler so openBook can register it once and it always
@@ -3339,6 +3350,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
     }, [
       viewSettings.fontSize,
       viewSettings.lineHeight,
+      viewSettings.fontWeight,
       viewSettings.fontTheme,
       viewSettings.customFontFamily,
       viewSettings.customFontFaceCSS,

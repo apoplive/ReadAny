@@ -1,8 +1,22 @@
-import type {
-  DictionaryEntry,
-  DictionaryImportFile,
-  DictionaryPack,
-} from "../types/dictionary";
+import type { DictionaryEntry, DictionaryImportFile, DictionaryPack } from "../types/dictionary";
+
+interface MdictDictionary {
+  keyHeader?: { entriesNum?: number };
+  getWordList(query: { word: string; max: number; follow: boolean }): Promise<
+    Array<{ word: string; offset: number }>
+  >;
+  getDefinition(offset: number): Promise<string>;
+  getDictInfo?(): { mdx?: { Title?: string; Language?: string; Encoding?: string } };
+}
+
+interface MdictConstructor {
+  build(file: File): Promise<MdictDictionary>;
+}
+
+interface MdictModule {
+  Mdict?: MdictConstructor;
+  default?: MdictConstructor & { Mdict?: MdictConstructor };
+}
 
 const textDecoder = new TextDecoder("utf-8");
 
@@ -86,9 +100,8 @@ async function inflateDictZip(bytes: Uint8Array): Promise<Uint8Array> {
       const chunkCount = readUint16LE(bytes, payloadStart + 4);
       const tableStart = payloadStart + 6;
       if (expectedChunkSize >= 2 && chunkCount > 0 && tableStart + chunkCount * 2 <= payloadEnd) {
-        chunkLengths = Array.from(
-          { length: chunkCount },
-          (_, index) => readUint16LE(bytes, tableStart + index * 2),
+        chunkLengths = Array.from({ length: chunkCount }, (_, index) =>
+          readUint16LE(bytes, tableStart + index * 2),
         );
       }
       break;
@@ -107,7 +120,9 @@ async function inflateDictZip(bytes: Uint8Array): Promise<Uint8Array> {
         throw new Error("dictzip 分块长度无效");
       }
       decompressedChunks.push(
-        await inflateRawDeflate(bytes.subarray(compressedOffset, compressedOffset + compressedLength)),
+        await inflateRawDeflate(
+          bytes.subarray(compressedOffset, compressedOffset + compressedLength),
+        ),
       );
       compressedOffset += compressedLength;
     }
@@ -145,9 +160,7 @@ function parseIdx(bytes: Uint8Array, offsetBits: 32 | 64): IdxRecord[] {
     const metaStart = terminator + 1;
     if (metaStart + offsetSize + 4 > bytes.length) break;
     const offset =
-      offsetBits === 64
-        ? readUint64BE(bytes, metaStart)
-        : readUint32BE(bytes, metaStart);
+      offsetBits === 64 ? readUint64BE(bytes, metaStart) : readUint32BE(bytes, metaStart);
     const size = readUint32BE(bytes, metaStart + offsetSize);
     records.push({ word, offset, size });
     cursor = metaStart + offsetSize + 4;
@@ -180,9 +193,10 @@ function decodeXmlEntities(value: string): string {
   };
   return value.replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (match, entity: string) => {
     if (entity[0] === "#") {
-      const code = entity[1]?.toLowerCase() === "x"
-        ? Number.parseInt(entity.slice(2), 16)
-        : Number.parseInt(entity.slice(1), 10);
+      const code =
+        entity[1]?.toLowerCase() === "x"
+          ? Number.parseInt(entity.slice(2), 16)
+          : Number.parseInt(entity.slice(1), 10);
       return Number.isFinite(code) ? String.fromCodePoint(code) : match;
     }
     return named[entity.toLowerCase()] ?? match;
@@ -248,6 +262,7 @@ function parseArticle(data: Uint8Array, sametypesequence: string): string {
 function baseName(name: string): string {
   const normalized = name.replace(/\\/g, "/");
   const file = normalized.slice(normalized.lastIndexOf("/") + 1);
+  if (file.toLowerCase().endsWith(".dict.dz")) return file.slice(0, -8);
   const dot = file.lastIndexOf(".");
   return dot > 0 ? file.slice(0, dot) : file;
 }
@@ -255,16 +270,15 @@ function baseName(name: string): string {
 function extension(name: string): string {
   const normalized = name.toLowerCase();
   const lower = normalized.slice(normalized.lastIndexOf("/") + 1);
+  if (lower.endsWith(".dict.dz")) return ".dict.dz";
   const dot = lower.lastIndexOf(".");
   return dot >= 0 ? lower.slice(dot) : "";
 }
 
-export async function parseStarDictFiles(
+async function parseStarDictGroup(
+  ifoFile: DictionaryImportFile,
   files: DictionaryImportFile[],
-): Promise<Omit<DictionaryPack, "id" | "importedAt"> | null> {
-  const ifoFile = files.find((file) => extension(file.name) === ".ifo");
-  if (!ifoFile) return null;
-
+): Promise<Omit<DictionaryPack, "id" | "importedAt">> {
   const stem = baseName(ifoFile.name);
   const related = files.filter((file) => baseName(file.name) === stem);
   const idxFile = related.find((file) => extension(file.name) === ".idx");
@@ -279,7 +293,7 @@ export async function parseStarDictFiles(
   const ifo = parseIfo(ifoFile.data);
   const offsetBits = ifo.idxoffsetbits === "64" ? 64 : 32;
   const dictionaryData =
-    extension(dictionaryFile.name) === ".dz"
+    extension(dictionaryFile.name) === ".dict.dz"
       ? await inflateDictZip(dictionaryFile.data)
       : dictionaryFile.data;
   const records = parseIdx(idxFile.data, offsetBits);
@@ -314,6 +328,25 @@ export async function parseStarDictFiles(
   };
 }
 
+export async function parseAllStarDictFiles(
+  files: DictionaryImportFile[],
+): Promise<Array<Omit<DictionaryPack, "id" | "importedAt">>> {
+  const ifoFiles = files.filter((file) => extension(file.name) === ".ifo");
+  const packs: Array<Omit<DictionaryPack, "id" | "importedAt">> = [];
+  for (const ifoFile of ifoFiles) {
+    packs.push(await parseStarDictGroup(ifoFile, files));
+  }
+  return packs;
+}
+
+export async function parseStarDictFiles(
+  files: DictionaryImportFile[],
+): Promise<Omit<DictionaryPack, "id" | "importedAt"> | null> {
+  const ifoFile = files.find((file) => extension(file.name) === ".ifo");
+  if (!ifoFile) return null;
+  return parseStarDictGroup(ifoFile, files);
+}
+
 function definitionToString(value: unknown): string {
   if (typeof value === "string") return cleanDefinition(value);
   if (Array.isArray(value)) return value.map(definitionToString).filter(Boolean).join("\n");
@@ -327,7 +360,9 @@ function definitionToString(value: unknown): string {
   return "";
 }
 
-export function parseJsonDictionaryFile(file: DictionaryImportFile): Omit<DictionaryPack, "id" | "importedAt"> | null {
+export function parseJsonDictionaryFile(
+  file: DictionaryImportFile,
+): Omit<DictionaryPack, "id" | "importedAt"> | null {
   if (extension(file.name) !== ".json") return null;
   const parsed: unknown = JSON.parse(decodeText(file.data));
   const entries: DictionaryEntry[] = [];
@@ -339,14 +374,15 @@ export function parseJsonDictionaryFile(file: DictionaryImportFile): Omit<Dictio
       if (!item || typeof item !== "object") continue;
       const record = item as Record<string, unknown>;
       const word = String(record.word ?? record.headword ?? record.term ?? "").trim();
-      const definition = definitionToString(record.definition ?? record.meaning ?? record.translation);
+      const definition = definitionToString(
+        record.definition ?? record.meaning ?? record.translation,
+      );
       if (!word || !definition) continue;
       entries.push({
         word,
         definition,
         phonetic: typeof record.phonetic === "string" ? record.phonetic : undefined,
-        partOfSpeech:
-          typeof record.partOfSpeech === "string" ? record.partOfSpeech : undefined,
+        partOfSpeech: typeof record.partOfSpeech === "string" ? record.partOfSpeech : undefined,
       });
     }
   } else if (parsed && typeof parsed === "object") {
@@ -365,7 +401,9 @@ export function parseJsonDictionaryFile(file: DictionaryImportFile): Omit<Dictio
         if (!item || typeof item !== "object") continue;
         const record = item as Record<string, unknown>;
         const word = String(record.word ?? record.headword ?? record.term ?? "").trim();
-        const definition = definitionToString(record.definition ?? record.meaning ?? record.translation);
+        const definition = definitionToString(
+          record.definition ?? record.meaning ?? record.translation,
+        );
         if (word && definition) entries.push({ word, definition });
       }
     } else if (source && typeof source === "object") {
@@ -388,7 +426,9 @@ export function parseJsonDictionaryFile(file: DictionaryImportFile): Omit<Dictio
   };
 }
 
-export function parseTsvDictionaryFile(file: DictionaryImportFile): Omit<DictionaryPack, "id" | "importedAt"> | null {
+export function parseTsvDictionaryFile(
+  file: DictionaryImportFile,
+): Omit<DictionaryPack, "id" | "importedAt"> | null {
   const ext = extension(file.name);
   if (ext !== ".tsv" && ext !== ".txt") return null;
   const entries: DictionaryEntry[] = [];
@@ -412,3 +452,68 @@ export function parseTsvDictionaryFile(file: DictionaryImportFile): Omit<Diction
   };
 }
 
+function cleanMdxDefinition(value: string): string {
+  return cleanDefinition(
+    value
+      .replace(/@@@LINK=[^\n\r<]*/g, "")
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " "),
+  );
+}
+
+export async function parseMdxDictionaryFile(
+  file: DictionaryImportFile,
+): Promise<Omit<DictionaryPack, "id" | "importedAt"> | null> {
+  if (extension(file.name) !== ".mdx") return null;
+  if (typeof File === "undefined" || typeof FileReader === "undefined") {
+    throw new Error("MDX 词典需要在桌面应用内导入");
+  }
+
+  const imported = (await import("@iwater/mdict-ts")) as unknown as MdictModule;
+  const Mdict = imported.Mdict ?? imported.default?.Mdict ?? imported.default;
+  if (typeof Mdict?.build !== "function") throw new Error("MDX 解析器初始化失败");
+
+  const source = new File([file.data as BlobPart], file.name);
+  Object.defineProperty(source, "toString", { value: () => file.name });
+  const dictionary = await Mdict.build(source);
+  const expectedEntryCount = Number(dictionary.keyHeader?.entriesNum);
+  const words = await dictionary.getWordList({
+    word: "*",
+    max:
+      Number.isFinite(expectedEntryCount) && expectedEntryCount > 0
+        ? expectedEntryCount
+        : 1_000_000,
+    follow: false,
+  });
+  const entries: DictionaryEntry[] = [];
+  const batchSize = 32;
+  for (let start = 0; start < words.length; start += batchSize) {
+    const batch = words.slice(start, start + batchSize);
+    const definitions = await Promise.all(
+      batch.map(async (item) => {
+        try {
+          return cleanMdxDefinition(await dictionary.getDefinition(item.offset));
+        } catch {
+          return "";
+        }
+      }),
+    );
+    for (let index = 0; index < batch.length; index++) {
+      const word = batch[index].word.trim();
+      const definition = definitions[index];
+      if (word && definition) entries.push({ word, definition });
+    }
+  }
+  if (!entries.length) throw new Error("MDX 词典中没有可用的词条");
+
+  const info = dictionary.getDictInfo?.();
+  const title = info?.mdx?.Title;
+  return {
+    name: typeof title === "string" && title.trim() ? title.trim() : baseName(file.name),
+    format: "mdx",
+    language: info?.mdx?.Language ?? info?.mdx?.Encoding ?? undefined,
+    entryCount: entries.length,
+    sourceFiles: [file.name],
+    entries,
+  };
+}

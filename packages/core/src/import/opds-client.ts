@@ -6,7 +6,7 @@ const ATOM_ENTRY = "entry";
 const ACQUISITION_REL = "http://opds-spec.org/acquisition";
 const MAX_DOWNLOAD_BYTES = 300 * 1024 * 1024;
 
-export type BookFormat = "epub" | "pdf";
+export type BookFormat = "epub" | "pdf" | "mobi" | "azw" | "azw3" | "fb2" | "fbz" | "txt" | "cbz";
 export type OpdsErrorReason =
   | "url"
   | "credentials"
@@ -57,6 +57,7 @@ export interface OpdsPage {
   books: OpdsBook[];
   next?: string;
   searchHref?: string;
+  searchType?: string;
 }
 
 export interface DownloadedBook {
@@ -238,13 +239,17 @@ function parseOpdsJson(body: string, base: URL): OpdsPage {
   const navigation: OpdsNavigationLink[] = [];
   let next: string | undefined;
   let searchHref: string | undefined;
+  let searchType: string | undefined;
   for (const item of links) {
     if (!item || typeof item !== "object") continue;
     const link = item as Record<string, unknown>;
     const href = typeof link.href === "string" ? resolveLink(link.href, base) : undefined;
     if (!href) continue;
     if (link.rel === "next") next = href;
-    if (link.rel === "search") searchHref = href;
+    if (link.rel === "search") {
+      searchHref = href;
+      searchType = typeof link.type === "string" ? link.type : undefined;
+    }
   }
   for (const item of Array.isArray(feed.navigation) ? feed.navigation : []) {
     if (!item || typeof item !== "object") continue;
@@ -305,7 +310,40 @@ function parseOpdsJson(body: string, base: URL): OpdsPage {
     books: publications,
     next,
     searchHref,
+    searchType,
   };
+}
+
+function parseOpenSearchTemplate(body: string, base: URL): string | undefined {
+  if (/<!DOCTYPE/i.test(body)) throw new OpdsError("feed");
+  let malformed = false;
+  const document = new DOMParser({
+    errorHandler: {
+      warning: () => {},
+      error: () => {
+        malformed = true;
+      },
+      fatalError: () => {
+        malformed = true;
+      },
+    },
+  }).parseFromString(body, "application/xml");
+  if (malformed || document.documentElement?.localName !== "OpenSearchDescription") {
+    throw new OpdsError("feed");
+  }
+
+  const candidates = Array.from(document.getElementsByTagName("*")).filter(
+    (element) => element.localName === "Url" && element.getAttribute("template"),
+  );
+  const preferred =
+    candidates.find((element) =>
+      (element.getAttribute("type") || "").toLowerCase().includes("opds-catalog"),
+    ) ??
+    candidates.find((element) =>
+      (element.getAttribute("type") || "").toLowerCase().includes("atom+xml"),
+    ) ??
+    candidates[0];
+  return preferred ? resolveLink(preferred.getAttribute("template"), base) : undefined;
 }
 
 function parseOpdsXml(body: string, base: URL): OpdsPage {
@@ -400,6 +438,7 @@ function parseOpdsXml(body: string, base: URL): OpdsPage {
     books,
     next: nextLink ? linkHref(nextLink) : undefined,
     searchHref: searchLink ? linkHref(searchLink) : undefined,
+    searchType: searchLink?.getAttribute("type") || undefined,
   };
 }
 
@@ -477,6 +516,7 @@ export class OpdsClient {
   readonly base: URL;
   private readonly headers: Record<string, string>;
   private searchHref?: string;
+  private searchType?: string;
 
   constructor(
     address: string,
@@ -531,25 +571,34 @@ export class OpdsClient {
     } else {
       page = parseOpdsXml(body, url);
     }
-    this.searchHref = page.searchHref;
+    if (page.searchHref) this.searchHref = page.searchHref;
+    if (page.searchType) this.searchType = page.searchType;
     return page;
   }
 
-  search(query: string, signal?: AbortSignal, searchTemplate?: string): Promise<OpdsPage> {
+  private async resolveSearchTemplate(signal?: AbortSignal): Promise<string | undefined> {
+    if (!this.searchHref || !this.searchType) return this.searchHref;
+    if (!normalizeMediaType(this.searchType).includes("opensearchdescription+xml")) {
+      return this.searchHref;
+    }
+    const descriptorUrl = normalizeUrl(this.searchHref, this.base);
+    const body = await (await this.request(descriptorUrl, signal)).text();
+    return parseOpenSearchTemplate(body, descriptorUrl);
+  }
+
+  async search(query: string, signal?: AbortSignal, searchTemplate?: string): Promise<OpdsPage> {
     const normalizedQuery = query.trim();
     if (!normalizedQuery) return this.page(this.base.href, signal);
     const encodedQuery = encodeURIComponent(normalizedQuery);
-    if (searchTemplate) {
-      return this.page(searchTemplate.replace(/\{query\}/g, encodedQuery), signal);
-    }
-    if (this.searchHref) {
-      if (/\{(?:searchTerms|query)\}/i.test(this.searchHref)) {
+    const explicitTemplate = searchTemplate ?? (await this.resolveSearchTemplate(signal));
+    if (explicitTemplate) {
+      if (/\{(?:searchTerms|query)\}/i.test(explicitTemplate)) {
         return this.page(
-          this.searchHref.replace(/\{(?:searchTerms|query)\}/gi, encodedQuery),
+          explicitTemplate.replace(/\{(?:searchTerms|query)\}/gi, encodedQuery),
           signal,
         );
       }
-      const url = new URL(this.searchHref);
+      const url = new URL(explicitTemplate);
       url.searchParams.set("query", normalizedQuery);
       return this.page(url.href, signal);
     }

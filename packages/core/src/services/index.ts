@@ -1,4 +1,5 @@
 export type {
+  DirectoryEntry,
   IPlatformService,
   IDatabase,
   IWebSocket,
@@ -27,10 +28,12 @@ export {
   getLemmaCandidates,
   getWordLensGlossary,
   getWordLensMinLength,
+  installDictionaryDirectory,
   installDictionaryFiles,
   lookupDictionary,
   removeInstalledDictionary,
   scanWordLensText,
+  syncDictionaryPacks,
 } from "./dictionary-service";
 export {
   analyzeCharactersWithAI,

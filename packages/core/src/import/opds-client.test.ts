@@ -78,6 +78,38 @@ describe("OpdsClient", () => {
     );
   });
 
+  it("resolves OpenSearch description links before searching", async () => {
+    const feedWithOpenSearch = atomFeed.replace(
+      'href="/opds/search?q={searchTerms}"',
+      'href="/opensearch.xml" type="application/opensearchdescription+xml"',
+    );
+    const openSearch = `<?xml version="1.0" encoding="UTF-8"?>
+<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">
+  <ShortName>Example</ShortName>
+  <Url type="text/html" template="https://catalog.example/find?q={searchTerms}"/>
+  <Url type="application/atom+xml;profile=opds-catalog" template="/opds/search?query={searchTerms}"/>
+</OpenSearchDescription>`;
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(feedWithOpenSearch, { status: 200 }))
+      .mockResolvedValueOnce(new Response(openSearch, { status: 200 }))
+      .mockResolvedValueOnce(new Response(atomFeed, { status: 200 }));
+    const client = new OpdsClient("https://catalog.example/opds", "", "", fetcher);
+
+    await client.page("https://catalog.example/opds");
+    await client.search("敌人");
+
+    expect(fetcher).toHaveBeenNthCalledWith(
+      2,
+      "https://catalog.example/opensearch.xml",
+      expect.objectContaining({ timeoutMs: 30_000 }),
+    );
+    expect(fetcher).toHaveBeenLastCalledWith(
+      "https://catalog.example/opds/search?query=%E6%95%8C%E4%BA%BA",
+      expect.objectContaining({ timeoutMs: 30_000 }),
+    );
+  });
+
   it("parses OPDS 2 JSON feeds", async () => {
     const json = JSON.stringify({
       metadata: { title: "Open Catalog" },

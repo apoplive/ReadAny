@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { parseJsonDictionaryFile, parseStarDictFiles } from "./stardict";
-import { getLemmaCandidates, getWordLensMinLength, scanWordLensText } from "../services/dictionary-service";
+import { parseAllStarDictFiles, parseJsonDictionaryFile, parseStarDictFiles } from "./stardict";
+import {
+  getLemmaCandidates,
+  getWordLensMinLength,
+  scanWordLensText,
+} from "../services/dictionary-service";
 
 const encoder = new TextEncoder();
 
@@ -18,10 +22,17 @@ function uint32BE(value: number): Uint8Array {
   return new Uint8Array([value >>> 24, (value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff]);
 }
 
-function makeStarDict() {
-  const definitions = [encoder.encode("a large house"), encoder.encode("<b>quick</b><br>moving fast")];
+function makeStarDict(stem = "sample", bookName = "Sample") {
+  const definitions = [
+    encoder.encode("a large house"),
+    encoder.encode("<b>quick</b><br>moving fast"),
+  ];
   const dict = concat(definitions);
-  const firstIndex = concat([encoder.encode("manor\0"), uint32BE(0), uint32BE(definitions[0].length)]);
+  const firstIndex = concat([
+    encoder.encode("manor\0"),
+    uint32BE(0),
+    uint32BE(definitions[0].length),
+  ]);
   const secondIndex = concat([
     encoder.encode("swift\0"),
     uint32BE(definitions[0].length),
@@ -29,11 +40,13 @@ function makeStarDict() {
   ]);
   return [
     {
-      name: "sample.ifo",
-      data: encoder.encode("StarDict's dict ifo file\nversion=2.4.2\nbookname=Sample\nwordcount=2\nsametypesequence=m\n"),
+      name: `${stem}.ifo`,
+      data: encoder.encode(
+        `StarDict's dict ifo file\nversion=2.4.2\nbookname=${bookName}\nwordcount=2\nsametypesequence=m\n`,
+      ),
     },
-    { name: "sample.idx", data: concat([firstIndex, secondIndex]) },
-    { name: "sample.dict", data: dict },
+    { name: `${stem}.idx`, data: concat([firstIndex, secondIndex]) },
+    { name: `${stem}.dict`, data: dict },
   ];
 }
 
@@ -47,10 +60,20 @@ describe("StarDict import", () => {
     ]);
   });
 
+  it("imports every StarDict group in a multi-dictionary selection", async () => {
+    const packs = await parseAllStarDictFiles([
+      ...makeStarDict("first", "First"),
+      ...makeStarDict("second", "Second"),
+    ]);
+    expect(packs.map((pack) => pack.name)).toEqual(["First", "Second"]);
+  });
+
   it("imports word-to-definition JSON dictionaries", () => {
     const parsed = parseJsonDictionaryFile({
       name: "compact.json",
-      data: encoder.encode(JSON.stringify({ name: "Compact", entries: { serendipity: "happy accident" } })),
+      data: encoder.encode(
+        JSON.stringify({ name: "Compact", entries: { serendipity: "happy accident" } }),
+      ),
     });
     expect(parsed?.entries).toEqual([{ word: "serendipity", definition: "happy accident" }]);
   });

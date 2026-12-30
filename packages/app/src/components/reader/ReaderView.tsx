@@ -575,7 +575,6 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
 
   // Ref to FoliateViewer imperative handle
   const foliateRef = useRef<FoliateViewerHandle>(null);
-  const characterLensWasEnabledRef = useRef(false);
 
   // Current section index for chapter translation
   const [currentSectionIndex, setCurrentSectionIndex] = useState(0);
@@ -1937,11 +1936,6 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   useEffect(() => {
     if (!foliateReady) return;
     void foliateRef.current?.refreshCharacterLens();
-    const wasEnabled = characterLensWasEnabledRef.current;
-    characterLensWasEnabledRef.current = characterLensEnabled;
-    if (characterLensEnabled && !wasEnabled) {
-      foliateRef.current?.goToIndex(currentSectionIndex);
-    }
   }, [foliateReady, characterLensEnabled, characterProfiles, currentSectionIndex]);
 
   const handleAskAI = useCallback(() => {
@@ -3404,8 +3398,8 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
               className="absolute inset-0 z-40 bg-black/20"
               onClick={() => setShowSettings(false)}
             />
-            <div className="absolute top-12 right-2 z-50 w-80 animate-in slide-in-from-top-2 duration-200 rounded-lg border border-border/60 bg-background shadow-lg">
-              <div className="flex items-center justify-between border-b border-border/40 px-4 py-2">
+            <div className="absolute top-12 right-2 bottom-2 z-50 flex w-80 animate-in slide-in-from-top-2 flex-col overflow-hidden rounded-lg border border-border/60 bg-background shadow-lg duration-200">
+              <div className="flex shrink-0 items-center justify-between border-b border-border/40 px-4 py-2">
                 <span className="text-xs font-medium">{t("settings.reading_title")}</span>
                 <button
                   type="button"
@@ -3415,7 +3409,9 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
                   <X className="h-3.5 w-3.5" />
                 </button>
               </div>
-              <ReadSettingsPanel />
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                <ReadSettingsPanel />
+              </div>
             </div>
           </>
         )}

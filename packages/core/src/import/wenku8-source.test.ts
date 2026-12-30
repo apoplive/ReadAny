@@ -1,0 +1,78 @@
+import str2gbk from "str2gbk";
+import { describe, expect, it, vi } from "vitest";
+import { WENKU8_SOURCE_URL, Wenku8Client } from "./wenku8-source";
+
+const listHtml = `<html><body><div id="content"><table><tbody><tr><td>
+  <div>
+    <div><a href="/book/12345.htm" title="测试轻小说">测试轻小说</a></div>
+    <div>
+      <p>类别：轻小说</p>
+      <p>小说作者：测试作者 / 插画：测试画师</p>
+      <p>更新：2026-12-30 / 字数：100K / 连载中</p>
+      <p>标签：<span>校园 恋爱</span></p>
+      <p>简介: 一段测试简介。</p>
+    </div>
+  </div>
+</td></tr></tbody></table><div id="pagelink"><em>1/2</em></div></div></body></html>`;
+
+function encodeGbk(value: string): string {
+  return Array.from(str2gbk(value), (byte) => `%${byte.toString(16).padStart(2, "0")}`).join("");
+}
+
+function gbkResponse(html: string): Response {
+  return new Response(str2gbk(html), {
+    status: 200,
+    headers: { "content-type": "text/html; charset=gbk" },
+  });
+}
+
+describe("Wenku8Client", () => {
+  it("loads the built-in catalog without reading a custom JSON source", async () => {
+    const fetcher = vi.fn(async () => gbkResponse(listHtml));
+    const client = new Wenku8Client(fetcher);
+
+    const page = await client.page(WENKU8_SOURCE_URL);
+
+    expect(fetcher).toHaveBeenCalledWith(
+      "https://www.wenku8.cc/modules/article/articlelist.php?page=1",
+      expect.objectContaining({ timeoutMs: 30_000 }),
+    );
+    expect(page.books[0]).toMatchObject({
+      id: "12345",
+      title: "测试轻小说",
+      author: "测试作者",
+      summary: "一段测试简介。",
+    });
+    expect(page.next).toContain("page=2");
+  });
+
+  it("uses GBK encoding for Chinese search terms", async () => {
+    const fetcher = vi.fn(async () => gbkResponse(listHtml));
+    const client = new Wenku8Client(fetcher);
+
+    await client.search("敌人");
+
+    expect(fetcher).toHaveBeenCalledWith(
+      expect.stringContaining(`searchkey=${encodeGbk("敌人")}`),
+      expect.objectContaining({ timeoutMs: 30_000 }),
+    );
+  });
+
+  it("downloads the chapter list as an EPUB", async () => {
+    const catalog = `<html><body><table><tr><td><a href="100.htm">第一章</a></td></tr></table></body></html>`;
+    const chapter = `<html><body><div id="title">第一章</div><div id="content">正文内容</div></body></html>`;
+    const fetcher = vi.fn(async (url: string) =>
+      gbkResponse(url.endsWith("index.htm") ? catalog : chapter),
+    );
+    const client = new Wenku8Client(fetcher);
+
+    const book = await client.download(
+      { title: "测试轻小说", author: "测试作者" },
+      { href: "wenku8://book/12345" },
+    );
+
+    expect(book.format).toBe("epub");
+    expect(book.filename).toBe("测试轻小说.epub");
+    expect(Array.from(book.bytes.slice(0, 4))).toEqual([0x50, 0x4b, 0x03, 0x04]);
+  });
+});

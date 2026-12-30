@@ -16,6 +16,8 @@ export type BookSourceErrorReason =
   | "download"
   | "upload"
   | "size"
+  | "quota"
+  | "blocked"
   | "http";
 
 export interface BookSourceLink {
@@ -56,7 +58,7 @@ export interface BookSourcePage {
 }
 
 export interface BookSourceAdapter {
-  readonly kind: "calibre-web" | "opds" | "light-novel";
+  readonly kind: "calibre-web" | "opds" | "light-novel" | "zlibrary";
   readonly sourceUrl: string;
   readonly defaultHref: string;
   page(href: string, signal?: AbortSignal): Promise<BookSourcePage>;
@@ -80,6 +82,14 @@ export function toBookSourceError(cause: unknown): BookSourceError {
   if (cause instanceof BookSourceError) return cause;
   if (cause instanceof CalibreWebError || cause instanceof OpdsError) {
     return new BookSourceError(cause.reason);
+  }
+  if (
+    cause instanceof Error &&
+    cause.name === "ZLibraryError" &&
+    "reason" in cause &&
+    typeof cause.reason === "string"
+  ) {
+    return new BookSourceError(cause.reason as BookSourceErrorReason);
   }
   return new BookSourceError("http");
 }

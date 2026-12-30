@@ -1,10 +1,11 @@
-import { getPlatformService } from "./platform";
 import {
+  parseAllStarDictFiles,
   parseJsonDictionaryFile,
-  parseStarDictFiles,
+  parseMdxDictionaryFile,
   parseTsvDictionaryFile,
 } from "../import/stardict";
 import { useDictionaryStore } from "../stores/dictionary-store";
+import type { ISyncBackend, RemoteFile } from "../sync/sync-backend";
 import type {
   DictionaryEntry,
   DictionaryImportFile,
@@ -14,8 +15,10 @@ import type {
   WordLensLevel,
   WordLensToken,
 } from "../types/dictionary";
+import { getPlatformService } from "./platform";
 
 const DICTIONARY_DIR = "dictionaries";
+const REMOTE_DICTIONARY_DIR = "/readany/sync/dictionaries";
 const packCache = new Map<string, DictionaryEntry[]>();
 
 function createId(): string {
@@ -81,10 +84,7 @@ export function getLemmaCandidates(word: string): string[] {
     const stem = normalized.slice(0, -suffix.length);
     add(stem);
     add(`${stem}e`);
-    if (
-      stem.length > 2 &&
-      stem[stem.length - 1] === stem[stem.length - 2]
-    ) {
+    if (stem.length > 2 && stem[stem.length - 1] === stem[stem.length - 2]) {
       add(stem.slice(0, -1));
     }
     if (stem.endsWith("i")) add(`${stem.slice(0, -1)}y`);
@@ -133,26 +133,28 @@ export async function installDictionaryFiles(
 ): Promise<DictionaryPackMeta[]> {
   if (!files.length) throw new Error("未选择词典文件");
   const parsedPacks: Array<Omit<DictionaryPack, "id" | "importedAt">> = [];
-  const starDict = await parseStarDictFiles(files);
-  if (starDict) {
-    parsedPacks.push(starDict);
-  } else {
-    let matched = false;
-    for (const file of files) {
-      const lower = file.name.toLowerCase();
-      if (lower.endsWith(".json")) {
-        matched = true;
-        const parsed = parseJsonDictionaryFile(file);
-        if (parsed) parsedPacks.push(parsed);
-      } else if (lower.endsWith(".tsv") || lower.endsWith(".txt")) {
-        matched = true;
-        const parsed = parseTsvDictionaryFile(file);
-        if (parsed) parsedPacks.push(parsed);
-      }
+  const starDicts = await parseAllStarDictFiles(files);
+  parsedPacks.push(...starDicts);
+
+  let matched = starDicts.length > 0;
+  for (const file of files) {
+    const lower = file.name.toLowerCase();
+    if (lower.endsWith(".json")) {
+      matched = true;
+      const parsed = parseJsonDictionaryFile(file);
+      if (parsed) parsedPacks.push(parsed);
+    } else if (lower.endsWith(".tsv") || lower.endsWith(".txt")) {
+      matched = true;
+      const parsed = parseTsvDictionaryFile(file);
+      if (parsed) parsedPacks.push(parsed);
+    } else if (lower.endsWith(".mdx")) {
+      matched = true;
+      const parsed = await parseMdxDictionaryFile(file);
+      if (parsed) parsedPacks.push(parsed);
     }
-    if (!matched) {
-      throw new Error("不支持的词典格式。请选择 StarDict、JSON 或 TSV/TXT 文件");
-    }
+  }
+  if (!matched) {
+    throw new Error("不支持的词典格式。请选择 StarDict、MDX、JSON 或 TSV/TXT 文件");
   }
   if (!parsedPacks.length) throw new Error("没有找到可导入的词典");
 
@@ -170,6 +172,193 @@ export async function installDictionaryFiles(
     installed.push(meta);
   }
   return installed;
+}
+
+function getPathParts(path: string): { directory: string; filename: string } {
+  const normalized = path.replace(/\\/g, "/");
+  const separator = normalized.lastIndexOf("/");
+  return {
+    directory: separator >= 0 ? normalized.slice(0, separator) : "",
+    filename: normalized.slice(separator + 1),
+  };
+}
+
+function getDictionaryFileStem(filename: string): string {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith(".dict.dz")) return filename.slice(0, -8);
+  const dot = filename.lastIndexOf(".");
+  return dot > 0 ? filename.slice(0, dot) : filename;
+}
+
+function getDictionaryExtension(filename: string): string {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith(".dict.dz")) return ".dict.dz";
+  const dot = lower.lastIndexOf(".");
+  return dot >= 0 ? lower.slice(dot) : "";
+}
+
+function isDirectoryDictionaryFile(path: string): boolean {
+  const ext = getDictionaryExtension(getPathParts(path).filename);
+  return (
+    ext === ".ifo" ||
+    ext === ".idx" ||
+    ext === ".dict" ||
+    ext === ".dict.dz" ||
+    ext === ".syn" ||
+    ext === ".mdx" ||
+    ext === ".json" ||
+    ext === ".tsv"
+  );
+}
+
+async function collectDictionaryPaths(root: string): Promise<string[]> {
+  const platform = getPlatformService();
+  const listDirectory = platform.listDirectory;
+  if (!listDirectory) throw new Error("当前平台不支持选择词典目录");
+  const files: string[] = [];
+  const visit = async (directory: string): Promise<void> => {
+    const entries = await listDirectory(directory);
+    for (const entry of entries) {
+      if (entry.isDirectory) {
+        await visit(entry.path);
+      } else if (isDirectoryDictionaryFile(entry.path)) {
+        files.push(entry.path);
+      }
+    }
+  };
+  await visit(root);
+  return files;
+}
+
+export async function installDictionaryDirectory(root: string): Promise<DictionaryPackMeta[]> {
+  const paths = await collectDictionaryPaths(root);
+  if (!paths.length) {
+    throw new Error("目录中没有可导入的 StarDict、MDX、JSON 或 TSV 词典");
+  }
+
+  const groups = new Map<string, string[]>();
+  for (const path of paths) {
+    const { directory, filename } = getPathParts(path);
+    const ext = getDictionaryExtension(filename);
+    const starDictExtensions = new Set([".ifo", ".idx", ".dict", ".dict.dz", ".syn"]);
+    const key = starDictExtensions.has(ext)
+      ? `stardict:${directory}:${getDictionaryFileStem(filename)}`
+      : `single:${path}`;
+    const group = groups.get(key);
+    if (group) group.push(path);
+    else groups.set(key, [path]);
+  }
+
+  const platform = getPlatformService();
+  const installed: DictionaryPackMeta[] = [];
+  for (const [key, group] of groups) {
+    if (
+      key.startsWith("stardict:") &&
+      !group.some((path) => getDictionaryExtension(getPathParts(path).filename) === ".ifo")
+    ) {
+      continue;
+    }
+    const files: DictionaryImportFile[] = [];
+    for (const path of group) {
+      files.push({
+        name: getPathParts(path).filename,
+        data: await platform.readFile(path),
+      });
+    }
+    installed.push(...(await installDictionaryFiles(files)));
+  }
+  if (!installed.length) throw new Error("没有找到完整的词典文件组");
+  return installed;
+}
+
+export interface DictionarySyncOptions {
+  receiveOnly?: boolean;
+}
+
+function isRemoteDictionaryPack(file: RemoteFile): boolean {
+  return (
+    !file.isDirectory &&
+    !file.name.includes("..") &&
+    /^[a-zA-Z0-9][a-zA-Z0-9._-]*\.json$/i.test(file.name)
+  );
+}
+
+function parseSyncedDictionaryPack(bytes: Uint8Array, expectedId: string): DictionaryPack {
+  const parsed = JSON.parse(new TextDecoder().decode(bytes)) as Partial<DictionaryPack>;
+  if (
+    parsed.id !== expectedId ||
+    typeof parsed.name !== "string" ||
+    !Array.isArray(parsed.entries)
+  ) {
+    throw new Error("同步词典包格式无效");
+  }
+  return parsed as DictionaryPack;
+}
+
+export async function syncDictionaryPacks(
+  backend: ISyncBackend,
+  options: DictionarySyncOptions = {},
+): Promise<{ uploaded: number; downloaded: number; failed: number }> {
+  const platform = getPlatformService();
+  const directory = await getDictionaryDir();
+  let remoteFiles: RemoteFile[] = [];
+  try {
+    remoteFiles = (await backend.listDir(REMOTE_DICTIONARY_DIR)).filter(isRemoteDictionaryPack);
+  } catch {
+    await backend.ensureDirectory?.(REMOTE_DICTIONARY_DIR);
+  }
+  const remoteIds = new Set(
+    remoteFiles.map((file) => file.name.replace(/\.json$/i, "")).filter(Boolean),
+  );
+  let uploaded = 0;
+  let downloaded = 0;
+  let failed = 0;
+
+  if (!options.receiveOnly) {
+    for (const dictionary of useDictionaryStore.getState().dictionaries) {
+      if (remoteIds.has(dictionary.id)) continue;
+      try {
+        const localPath = await platform.joinPath(directory, `${dictionary.id}.json`);
+        const remotePath = `${REMOTE_DICTIONARY_DIR}/${dictionary.id}.json`;
+        if (backend.putFile) {
+          try {
+            await backend.putFile(remotePath, localPath);
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            if (!/direct file|putFile/i.test(message)) throw error;
+            await backend.put(remotePath, await platform.readFile(localPath));
+          }
+        } else {
+          await backend.put(remotePath, await platform.readFile(localPath));
+        }
+        uploaded++;
+      } catch (error) {
+        failed++;
+        console.warn(`[DictionarySync] Failed to upload ${dictionary.name}:`, error);
+      }
+    }
+
+    for (const file of remoteFiles) {
+      const id = file.name.replace(/\.json$/i, "");
+      if (!id || useDictionaryStore.getState().dictionaries.some((item) => item.id === id)) {
+        continue;
+      }
+      try {
+        const bytes = await backend.get(`${REMOTE_DICTIONARY_DIR}/${file.name}`);
+        const pack = parseSyncedDictionaryPack(bytes, id);
+        const localPath = await platform.joinPath(directory, `${id}.json`);
+        await platform.writeFile(localPath, bytes);
+        packCache.set(id, pack.entries);
+        const { entries: _entries, ...meta } = pack;
+        useDictionaryStore.getState().addDictionary(meta);
+        downloaded++;
+      } catch (error) {
+        failed++;
+        console.warn(`[DictionarySync] Failed to download ${file.name}:`, error);
+      }
+    }
+  }
+  return { uploaded, downloaded, failed };
 }
 
 export async function removeInstalledDictionary(id: string): Promise<void> {
@@ -238,10 +427,11 @@ export async function lookupDictionary(query: string): Promise<DictionaryLookupR
 }
 
 function compactGloss(definition: string): string {
-  const line = definition
-    .split(/\r?\n/)
-    .map((part) => part.trim())
-    .find(Boolean) ?? "";
+  const line =
+    definition
+      .split(/\r?\n/)
+      .map((part) => part.trim())
+      .find(Boolean) ?? "";
   return line.length > 72 ? `${line.slice(0, 69)}…` : line;
 }
 
@@ -339,7 +529,10 @@ const COMMON_WORDS = new Set([
   "yourself",
 ]);
 
-function lookupGloss(glossary: Map<string, string>, word: string): { matched: string; gloss: string } | null {
+function lookupGloss(
+  glossary: Map<string, string>,
+  word: string,
+): { matched: string; gloss: string } | null {
   for (const candidate of getLemmaCandidates(word)) {
     const gloss = glossary.get(candidate);
     if (gloss) return { matched: candidate, gloss };
@@ -360,8 +553,9 @@ export function scanWordLensText(
   const occupied = new Uint8Array(text.length);
 
   const latin = /[A-Za-z][A-Za-z'’-]*/g;
-  let match: RegExpExecArray | null;
-  while ((match = latin.exec(text)) && tokens.length < maxTokens) {
+  while (tokens.length < maxTokens) {
+    const match = latin.exec(text);
+    if (!match) break;
     const word = match[0];
     if (word.length < minLatinLength || COMMON_WORDS.has(word.toLowerCase())) continue;
     const found = lookupGloss(glossary, word);

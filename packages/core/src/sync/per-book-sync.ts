@@ -164,10 +164,7 @@ export async function importLegacySnapshots(
           `applied=${result.applied}, skipped=${result.skipped}`,
       );
     } catch (error) {
-      console.warn(
-        `[PerBookSync] Failed to import legacy snapshot from ${deviceId}:`,
-        error,
-      );
+      console.warn(`[PerBookSync] Failed to import legacy snapshot from ${deviceId}:`, error);
     }
   }
 
@@ -257,9 +254,10 @@ function emptyIndex(): SyncIndexFile {
 }
 
 /** Per-field max union of two index/thread entries (markers and tombstones). */
-function mergeIndexEntry<
-  T extends Partial<BookIndexEntry & ThreadIndexEntry>,
->(remote: T | undefined, ours: T | undefined): T {
+function mergeIndexEntry<T extends Partial<BookIndexEntry & ThreadIndexEntry>>(
+  remote: T | undefined,
+  ours: T | undefined,
+): T {
   const merged = { ...(remote ?? {}), ...(ours ?? {}) } as T;
   for (const key of ["b", "a", "t", "d"] as const) {
     const remoteValue = remote?.[key];
@@ -638,13 +636,10 @@ export async function runPerBookSync(
       // Remote deletion wins when newer than anything local.
       if (entry.d !== undefined && entry.d >= Math.max(localB, localA) && localRow) {
         const { deleteBook } = await import("../db/database");
-        await withDatabaseLockRetry(
-          async () => {
-            await ensureNoTransaction();
-            await deleteBook(bookId);
-          },
-          "apply remote book deletion",
-        );
+        await withDatabaseLockRetry(async () => {
+          await ensureNoTransaction();
+          await deleteBook(bookId);
+        }, "apply remote book deletion");
         localBooksById.delete(bookId);
         changes++;
         continue;
@@ -654,7 +649,9 @@ export async function runPerBookSync(
       const localMax = Math.max(localB, localA);
       if (!localRow && remoteMax === 0) continue;
       if (localRow && remoteMax <= localMax && !forceApply) {
-        console.log(`[PerBookSync] book ${bookId} in sync (remote=${remoteMax}, local=${localMax})`);
+        console.log(
+          `[PerBookSync] book ${bookId} in sync (remote=${remoteMax}, local=${localMax})`,
+        );
         continue;
       }
       console.log(
@@ -710,19 +707,19 @@ export async function runPerBookSync(
           const file = buildBookFile(local, remoteFile, deviceId);
           await backend.putJSON(`${BOOKS_DIR}/${bookId}.json`, file);
           pendingIndexBooks[bookId] = mergeIndexEntry(entry, {
-          b: markerB,
-          a: markerA,
-          d:
-            row.deleted_at === null || row.deleted_at === undefined
-              ? undefined
-              : Number(row.deleted_at),
-        });
-        processed++;
-        changes++;
-        if (processed % 5 === 0) {
-          progress(`上传书籍数据 (${processed})...`);
-          await sleep(0);
-        }
+            b: markerB,
+            a: markerA,
+            d:
+              row.deleted_at === null || row.deleted_at === undefined
+                ? undefined
+                : Number(row.deleted_at),
+          });
+          processed++;
+          changes++;
+          if (processed % 5 === 0) {
+            progress(`上传书籍数据 (${processed})...`);
+            await sleep(0);
+          }
         } catch (error) {
           pushFailures++;
           console.warn(
@@ -755,13 +752,10 @@ export async function runPerBookSync(
       const localT = threadMarkers.get(threadId) ?? 0;
       if (entry.d !== undefined && entry.d >= localT && threadMarkers.has(threadId)) {
         const { deleteThread } = await import("../db/database");
-        await withDatabaseLockRetry(
-          async () => {
-            await ensureNoTransaction();
-            await deleteThread(threadId);
-          },
-          "apply remote thread deletion",
-        );
+        await withDatabaseLockRetry(async () => {
+          await ensureNoTransaction();
+          await deleteThread(threadId);
+        }, "apply remote thread deletion");
         threadMarkers.delete(threadId);
         changes++;
         continue;
@@ -769,13 +763,10 @@ export async function runPerBookSync(
       if (entry.t === undefined || entry.t <= localT) continue;
       const file = await backend.getJSON<ThreadRowFile>(`${THREADS_DIR}/${threadId}.json`);
       if (!file || file.schemaVersion !== 1) continue;
-      await withDatabaseLockRetry(
-        async () => {
-          await ensureNoTransaction();
-          await upsertRecord(db, "threads", file.thread, "id");
-        },
-        "apply thread row",
-      );
+      await withDatabaseLockRetry(async () => {
+        await ensureNoTransaction();
+        await upsertRecord(db, "threads", file.thread, "id");
+      }, "apply thread row");
       changes++;
       await sleep(0);
     }
@@ -790,7 +781,11 @@ export async function runPerBookSync(
         const file: ThreadRowFile = {
           schemaVersion: 1,
           threadId,
-          thread: mergeItemRows([thread], remote?.thread ? [remote.thread] : undefined, "updated_at")[0],
+          thread: mergeItemRows(
+            [thread],
+            remote?.thread ? [remote.thread] : undefined,
+            "updated_at",
+          )[0],
           writerDeviceId: deviceId,
           updatedAt: Date.now(),
         };
@@ -817,9 +812,7 @@ export async function runPerBookSync(
 
       // Pull: every remote day file that is past our cursor, or whose file
       // changed under the cursor (offline devices write old days).
-      const dayEntries = await backend
-        .listDir(CHAT_DIR)
-        .catch(() => [] as RemoteFile[]);
+      const dayEntries = await backend.listDir(CHAT_DIR).catch(() => [] as RemoteFile[]);
       const dayFiles = dayEntries
         .filter((e) => !e.isDirectory && /^\d{4}-\d{2}-\d{2}\.json$/.test(e.name))
         .map((e) => ({ day: e.name.replace(/\.json$/, ""), lastModified: e.lastModified }))
@@ -845,29 +838,26 @@ export async function runPerBookSync(
         if (!file || file.schemaVersion !== 1) continue;
         // Now that the body is in hand, confirm against the real version.
         if (!pastCursor && !(file.updatedAt > mergedVersion)) continue;
-        await withDatabaseLockRetry(
-          async () => {
-            await ensureNoTransaction();
-            for (const message of file.messages ?? []) {
-              const rows = await db.select<{ created_at: number }>(
-                "SELECT created_at FROM messages WHERE id = ?",
-                [String(message.id)],
-              );
-              if (rows.length === 0) {
-                try {
-                  await upsertRecord(db, "messages", message, "id");
-                  changes++;
-                } catch (error) {
-                  if (!isForeignKeyConstraintError(error)) throw error;
-                }
-              } else if (Number(message.created_at ?? 0) > Number(rows[0].created_at ?? 0)) {
+        await withDatabaseLockRetry(async () => {
+          await ensureNoTransaction();
+          for (const message of file.messages ?? []) {
+            const rows = await db.select<{ created_at: number }>(
+              "SELECT created_at FROM messages WHERE id = ?",
+              [String(message.id)],
+            );
+            if (rows.length === 0) {
+              try {
                 await upsertRecord(db, "messages", message, "id");
+                changes++;
+              } catch (error) {
+                if (!isForeignKeyConstraintError(error)) throw error;
               }
+            } else if (Number(message.created_at ?? 0) > Number(rows[0].created_at ?? 0)) {
+              await upsertRecord(db, "messages", message, "id");
             }
-            await applyTombstoneMap(db, "messages", file.deleted, undefined, forceApply, deviceId);
-          },
-          "apply chat day file",
-        );
+          }
+          await applyTombstoneMap(db, "messages", file.deleted, undefined, forceApply, deviceId);
+        }, "apply chat day file");
         mergedDayVersions[day] = file.updatedAt;
         if (day > pulledDay) {
           await setMetadata(CHAT_PULLED_DAY_KEY, day);
@@ -878,9 +868,7 @@ export async function runPerBookSync(
 
       // Push: day files containing messages created after our last push.
       if (!receiveOnly) {
-        const pushedAt = legacyImported
-          ? 0
-          : Number((await getMetadata(CHAT_PUSHED_AT_KEY)) ?? 0);
+        const pushedAt = legacyImported ? 0 : Number((await getMetadata(CHAT_PUSHED_AT_KEY)) ?? 0);
         const newMessages = await db
           .select<Row>("SELECT * FROM messages WHERE created_at > ?", [pushedAt])
           .catch(() => [] as Row[]);
@@ -930,49 +918,39 @@ export async function runPerBookSync(
       const deleted = mergeDeletedMap(remote?.deleted, localDeleted);
 
       if (remote && remote.schemaVersion === 1 && Array.isArray(remote.rows)) {
-        await withDatabaseLockRetry(
-          async () => {
-            await ensureNoTransaction();
-            for (const row of remote.rows ?? []) {
-              const id = String(row.id);
-              const tombstone = deleted?.[id];
-              if (
-                !forceApply &&
-                tombstone !== undefined &&
-                tombstone >= Number(row.updated_at ?? 0)
-              ) {
-                continue;
-              }
-              const rows = await db.select<{ updated_at: number }>(
-                `SELECT updated_at FROM ${table} WHERE id = ?`,
-                [id],
-              );
-              if (rows.length === 0) {
-                try {
-                  await upsertRecord(db, table, row, "id");
-                  changes++;
-                } catch (error) {
-                  if (!isForeignKeyConstraintError(error)) throw error;
-                }
-              } else if (
-                forceApply ||
-                Number(row.updated_at ?? 0) > Number(rows[0].updated_at ?? 0)
-              ) {
+        await withDatabaseLockRetry(async () => {
+          await ensureNoTransaction();
+          for (const row of remote.rows ?? []) {
+            const id = String(row.id);
+            const tombstone = deleted?.[id];
+            if (
+              !forceApply &&
+              tombstone !== undefined &&
+              tombstone >= Number(row.updated_at ?? 0)
+            ) {
+              continue;
+            }
+            const rows = await db.select<{ updated_at: number }>(
+              `SELECT updated_at FROM ${table} WHERE id = ?`,
+              [id],
+            );
+            if (rows.length === 0) {
+              try {
                 await upsertRecord(db, table, row, "id");
                 changes++;
+              } catch (error) {
+                if (!isForeignKeyConstraintError(error)) throw error;
               }
+            } else if (
+              forceApply ||
+              Number(row.updated_at ?? 0) > Number(rows[0].updated_at ?? 0)
+            ) {
+              await upsertRecord(db, table, row, "id");
+              changes++;
             }
-            changes += await applyTombstoneMap(
-              db,
-              table,
-              deleted,
-              undefined,
-              forceApply,
-              deviceId,
-            );
-          },
-          `apply profile file ${table}`,
-        );
+          }
+          changes += await applyTombstoneMap(db, table, deleted, undefined, forceApply, deviceId);
+        }, `apply profile file ${table}`);
       }
 
       if (!receiveOnly) {
@@ -1020,37 +998,32 @@ export async function runPerBookSync(
         await sleep(0);
       }
     }
-    const shardEntries = await backend
-      .listDir(SESSIONS_DIR)
-      .catch(() => [] as RemoteFile[]);
+    const shardEntries = await backend.listDir(SESSIONS_DIR).catch(() => [] as RemoteFile[]);
     for (const shard of shardEntries) {
       if (shard.isDirectory || !shard.name.endsWith(".json")) continue;
       const file = await backend.getJSON<SessionShardFile>(
         shard.path || `${SESSIONS_DIR}/${shard.name}`,
       );
       if (!file || file.schemaVersion !== 1) continue;
-      await withDatabaseLockRetry(
-        async () => {
-          await ensureNoTransaction();
-          for (const session of file.sessions ?? []) {
-            const rows = await db.select<{ updated_at: number }>(
-              "SELECT updated_at FROM reading_sessions WHERE id = ?",
-              [String(session.id)],
-            );
-            if (rows.length === 0) {
-              try {
-                await upsertRecord(db, "reading_sessions", session, "id");
-                changes++;
-              } catch (error) {
-                if (!isForeignKeyConstraintError(error)) throw error;
-              }
-            } else if (Number(session.updated_at ?? 0) > Number(rows[0].updated_at ?? 0)) {
+      await withDatabaseLockRetry(async () => {
+        await ensureNoTransaction();
+        for (const session of file.sessions ?? []) {
+          const rows = await db.select<{ updated_at: number }>(
+            "SELECT updated_at FROM reading_sessions WHERE id = ?",
+            [String(session.id)],
+          );
+          if (rows.length === 0) {
+            try {
               await upsertRecord(db, "reading_sessions", session, "id");
+              changes++;
+            } catch (error) {
+              if (!isForeignKeyConstraintError(error)) throw error;
             }
+          } else if (Number(session.updated_at ?? 0) > Number(rows[0].updated_at ?? 0)) {
+            await upsertRecord(db, "reading_sessions", session, "id");
           }
-        },
-        "apply session shard",
-      );
+        }
+      }, "apply session shard");
       await sleep(0);
     }
 
@@ -1104,6 +1077,24 @@ export async function runPerBookSync(
     } catch (e) {
       console.warn("[PerBookSync] File sync failed (non-fatal):", e);
       filesUploadFailed = Math.max(filesUploadFailed, 1);
+    }
+
+    // 11. Imported dictionaries
+    progress("同步词典...");
+    try {
+      const { syncDictionaryPacks } = await import("../services/dictionary-service");
+      const dictionaryResult = await syncDictionaryPacks(backend, {
+        receiveOnly: receiveOnly || Boolean(options.fileSyncOptions?.disableUploads),
+      });
+      filesUploaded += dictionaryResult.uploaded;
+      filesDownloaded += dictionaryResult.downloaded;
+      filesUploadFailed += dictionaryResult.failed;
+      console.log(
+        `[PerBookSync] Dictionaries: uploaded=${dictionaryResult.uploaded}, ` +
+          `downloaded=${dictionaryResult.downloaded}, failed=${dictionaryResult.failed}`,
+      );
+    } catch (e) {
+      console.warn("[PerBookSync] Dictionary sync failed (non-fatal):", e);
     }
 
     await setLastSyncTimestamp(Date.now());

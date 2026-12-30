@@ -7,6 +7,9 @@ import type {
 } from "./book-source";
 import { toBookSourceError } from "./book-source";
 import { type BookFormat, type DownloadedBook, OpdsError } from "./opds-client";
+import { WENKU8_SOURCE_URL, createWenku8SourceAdapter } from "./wenku8-source";
+
+export { WENKU8_SOURCE_URL };
 
 const MAX_DOWNLOAD_BYTES = 300 * 1024 * 1024;
 
@@ -272,6 +275,9 @@ export function createLightNovelSourceAdapter(
   username = "",
   password = "",
 ): BookSourceAdapter {
+  if (address.trim() === WENKU8_SOURCE_URL) {
+    return createWenku8SourceAdapter(username, password);
+  }
   const client = new LightNovelClient(address, username, password);
   const wrap = async <T>(work: () => Promise<T>): Promise<T> => {
     try {
