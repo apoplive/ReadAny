@@ -15,6 +15,14 @@ export const WENKU8_SOURCE_URL = "wenku8://catalog";
 
 const WENKU8_HOSTS = ["https://www.wenku8.cc", "https://www.wenku8.net", "https://www.wenku8.com"];
 const MAX_EPUB_BYTES = 300 * 1024 * 1024;
+const WENKU8_BROWSER_HEADERS = {
+  Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+  "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.6",
+  "Cache-Control": "no-cache",
+  Pragma: "no-cache",
+  "User-Agent":
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+};
 
 type Fetcher = (url: string, options?: FetchOptions) => Promise<Response>;
 
@@ -36,6 +44,13 @@ function decodeGbk(bytes: Uint8Array): string {
 
 function encodeGbkQuery(value: string): string {
   return Array.from(str2gbk(value), (byte) => `%${byte.toString(16).padStart(2, "0")}`).join("");
+}
+
+function isCloudflareChallenge(response: Response, html: string): boolean {
+  if (response.headers.get("cf-mitigated")?.toLowerCase() === "challenge") return true;
+  return /Just a moment|Verifying your browser|Checking your browser|Attention Required! \| Cloudflare|Sorry, you have been blocked|challenge-platform|__cf_chl|cf-turnstile|cf-error-details/i.test(
+    html.slice(0, 32_768),
+  );
 }
 
 function bookIdFromHref(href: string | undefined): string | undefined {
@@ -196,7 +211,10 @@ export class Wenku8Client {
       let response: Response;
       try {
         response = await this.fetcher(candidate, {
-          headers: { Accept: "text/html,application/xhtml+xml" },
+          headers: {
+            ...WENKU8_BROWSER_HEADERS,
+            Referer: `${this.base.origin}/`,
+          },
           redirect: "follow",
           signal,
           timeoutMs: 30_000,
@@ -206,21 +224,29 @@ export class Wenku8Client {
       }
       lastStatus = response.status;
       if (response.status === 401) throw new OpdsError("credentials");
-      if (response.status === 403) {
-        const challengeHeader = response.headers.get("cf-mitigated") === "challenge";
-        let challengeBody = false;
+      if (
+        response.ok ||
+        response.status === 403 ||
+        response.status === 429 ||
+        response.status === 503
+      ) {
+        let html = "";
         try {
-          const body = await response.text();
-          challengeBody = /Just a moment|challenge-platform|cf-chl/i.test(body);
-        } catch {}
-        blockedByChallenge ||= challengeHeader || challengeBody;
-        continue;
+          html = decodeGbk(new Uint8Array(await response.arrayBuffer()));
+        } catch {
+          continue;
+        }
+        if (isCloudflareChallenge(response, html)) {
+          blockedByChallenge = true;
+          continue;
+        }
+        if (response.ok) {
+          return {
+            html,
+            url: new URL(response.url || candidate),
+          };
+        }
       }
-      if (!response.ok) continue;
-      return {
-        html: decodeGbk(new Uint8Array(await response.arrayBuffer())),
-        url: new URL(response.url || candidate),
-      };
     }
     if (blockedByChallenge) throw new BookSourceError("blocked");
     if (lastStatus === 403) throw new OpdsError("permission");

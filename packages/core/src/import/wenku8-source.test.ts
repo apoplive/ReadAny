@@ -40,6 +40,19 @@ describe("Wenku8Client", () => {
     await expect(client.page(WENKU8_SOURCE_URL)).rejects.toMatchObject({ reason: "blocked" });
   });
 
+  it("detects Cloudflare challenges returned with HTTP 200", async () => {
+    const fetcher = vi.fn(
+      async () =>
+        new Response(
+          "<html><head><title>Just a moment...</title></head><body>Checking your browser</body></html>",
+          { status: 200 },
+        ),
+    );
+    const client = new Wenku8Client(fetcher);
+
+    await expect(client.page(WENKU8_SOURCE_URL)).rejects.toMatchObject({ reason: "blocked" });
+  });
+
   it("loads the built-in catalog without reading a custom JSON source", async () => {
     const fetcher = vi.fn(async () => gbkResponse(listHtml));
     const client = new Wenku8Client(fetcher);

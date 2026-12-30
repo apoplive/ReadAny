@@ -4,33 +4,34 @@ import type { FoliateView } from "@/hooks/reader/useFoliateView";
 import { wrappedFoliateView } from "@/hooks/reader/useFoliateView";
 import { usePagination } from "@/hooks/reader/usePagination";
 import { readingContextService } from "@/lib/ai/reading-context-service";
-import type { BookDoc, BookFormat } from "@/lib/reader/document-loader";
-import { getDirection, isFixedLayoutBook } from "@/lib/reader/document-loader";
-import { getFontTheme } from "@/lib/reader/font-themes";
-import { registerIframeEventHandlers } from "@/lib/reader/iframe-event-handlers";
-import {
-  injectWordLensAnnotations,
-  installWordLensClickHandler,
-  removeWordLensAnnotations,
-} from "@/lib/dictionary/word-lens-injector";
 import {
   injectCharacterLensAnnotations,
   installCharacterLensClickHandler,
   removeCharacterLensAnnotations,
 } from "@/lib/character/character-lens-injector";
+import {
+  type WordLensAnchor,
+  injectWordLensAnnotations,
+  installWordLensClickHandler,
+  removeWordLensAnnotations,
+} from "@/lib/dictionary/word-lens-injector";
+import type { BookDoc, BookFormat } from "@/lib/reader/document-loader";
+import { getDirection, isFixedLayoutBook } from "@/lib/reader/document-loader";
+import { getFontTheme } from "@/lib/reader/font-themes";
+import { registerIframeEventHandlers } from "@/lib/reader/iframe-event-handlers";
+import {
+  type JustifyCapabilities,
+  buildJustifyCss,
+  detectJustifyCapabilities,
+  pinAlignedBrContainers,
+  unpinAlignedBrContainers,
+} from "@readany/core/reader/justified-text";
 import type {
   ChapterParagraph,
   ChapterTranslationResult,
 } from "@readany/core/translation/chapter-translator";
 import { cleanText, isTTSFootnoteMarker, shouldSkipTTSNode } from "@readany/core/tts";
 import type { ViewSettings } from "@readany/core/types";
-import {
-  buildJustifyCss,
-  detectJustifyCapabilities,
-  pinAlignedBrContainers,
-  unpinAlignedBrContainers,
-  type JustifyCapabilities,
-} from "@readany/core/reader/justified-text";
 import { Overlayer } from "foliate-js/overlayer.js";
 import { marked } from "marked";
 /**
@@ -59,6 +60,37 @@ const THEME_COLORS: Record<AppTheme, { bg: string; fg: string; link: string }> =
 };
 
 const READER_OVERRIDE_STYLE_ID = "__readany_reader_overrides__";
+
+type IdleWindow = Window & {
+  requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
+  cancelIdleCallback?: (handle: number) => void;
+};
+
+function scheduleIdleTask(task: () => Promise<void> | void, delay = 0): () => void {
+  let cancelled = false;
+  let idleHandle: number | undefined;
+  const idleWindow = window as IdleWindow;
+  const run = () => {
+    if (cancelled) return;
+    const execute = () => {
+      if (cancelled) return;
+      void Promise.resolve()
+        .then(task)
+        .catch((error) => console.warn("[Reader] Background lens task failed:", error));
+    };
+    if (idleWindow.requestIdleCallback) {
+      idleHandle = idleWindow.requestIdleCallback(execute, { timeout: 1200 });
+    } else {
+      execute();
+    }
+  };
+  const timeoutHandle = window.setTimeout(run, delay);
+  return () => {
+    cancelled = true;
+    window.clearTimeout(timeoutHandle);
+    if (idleHandle !== undefined) idleWindow.cancelIdleCallback?.(idleHandle);
+  };
+}
 
 /**
  * Justified body text — the full engine lives in core
@@ -843,7 +875,7 @@ interface FoliateViewerProps {
   onToggleSearch?: () => void;
   onToggleToc?: () => void;
   onToggleChat?: () => void;
-  onLookupWord?: (word: string) => void;
+  onLookupWord?: (word: string, anchor?: WordLensAnchor) => void;
   onLookupCharacter?: (name: string) => void;
   onCharacterLensStatus?: (status: CharacterLensAnalysisStatus) => void;
 }
@@ -914,10 +946,47 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
     onCharacterLensStatusRef.current = onCharacterLensStatus;
     const characterAnalysisInFlightRef = useRef(new Set<number>());
     const analyzeCurrentCharacterLensRef = useRef<(() => Promise<void>) | null>(null);
+    const wordLensTasksRef = useRef(new Map<Document, () => void>());
+    const characterLensTasksRef = useRef(new Map<Document, () => void>());
+
+    useEffect(() => {
+      return () => {
+        for (const cancel of wordLensTasksRef.current.values()) cancel();
+        for (const cancel of characterLensTasksRef.current.values()) cancel();
+        wordLensTasksRef.current.clear();
+        characterLensTasksRef.current.clear();
+      };
+    }, [bookKey]);
+
+    const mapWordLensAnchorToWindow = useCallback(
+      (doc: Document, anchor?: WordLensAnchor): WordLensAnchor | undefined => {
+        if (!anchor) return undefined;
+        const iframe = doc.defaultView?.frameElement as HTMLIFrameElement | null;
+        if (!iframe) return anchor;
+        const iframeRect = iframe.getBoundingClientRect();
+        const scaleX = iframe.clientWidth > 0 ? iframeRect.width / iframe.clientWidth : 1;
+        const scaleY = iframe.clientHeight > 0 ? iframeRect.height / iframe.clientHeight : 1;
+        const left = iframeRect.left + anchor.left * scaleX;
+        const top = iframeRect.top + anchor.top * scaleY;
+        const width = anchor.width * scaleX;
+        const height = anchor.height * scaleY;
+        return {
+          left,
+          top,
+          right: left + width,
+          bottom: top + height,
+          width,
+          height,
+        };
+      },
+      [],
+    );
 
     const applyWordLensToDoc = useCallback(
       async (doc: Document) => {
-        installWordLensClickHandler(doc, (word) => onLookupWordRef.current?.(word));
+        installWordLensClickHandler(doc, (word, anchor) =>
+          onLookupWordRef.current?.(word, mapWordLensAnchorToWindow(doc, anchor)),
+        );
         const { getWordLensGlossary } = await import("@readany/core/services/dictionary-service");
         const { useDictionaryStore } = await import("@readany/core/stores/dictionary-store");
         const state = useDictionaryStore.getState();
@@ -932,7 +1001,21 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         }
         injectWordLensAnnotations(doc, glossary, state.wordLensLevel, 56);
       },
-      [bookKey],
+      [bookKey, mapWordLensAnchorToWindow],
+    );
+
+    const scheduleWordLens = useCallback(
+      (doc: Document, delay = 0) => {
+        const tasks = wordLensTasksRef.current;
+        tasks.get(doc)?.();
+        const cancel = scheduleIdleTask(() => {
+          tasks.delete(doc);
+          if (!doc.defaultView) return;
+          return applyWordLensToDoc(doc);
+        }, delay);
+        tasks.set(doc, cancel);
+      },
+      [applyWordLensToDoc],
     );
 
     const refreshCharacterLensDoc = useCallback(
@@ -2227,7 +2310,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           try {
             const contents = viewRef.current?.renderer?.getContents?.() ?? [];
             for (const content of contents) {
-              if (content?.doc) await applyWordLensToDoc(content.doc as Document);
+              if (content?.doc) scheduleWordLens(content.doc as Document, 0);
             }
           } catch (err) {
             console.warn("[refreshWordLens] Error:", err);
@@ -2241,7 +2324,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           }
         },
       }),
-      [viewReady],
+      [viewReady, scheduleWordLens],
     );
 
     // --- Hooks ---
@@ -2332,11 +2415,8 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           }
           const { useSettingsStore } = await import("@/stores/settings-store");
           const aiConfig = useSettingsStore.getState().aiConfig;
-          const {
-            analyzeCharactersWithAI,
-            findCharacterAppearances,
-            findCharacterNameMatch,
-          } = await import("@readany/core/services/character-lens-service");
+          const { analyzeCharactersWithAI, findCharacterAppearances, findCharacterNameMatch } =
+            await import("@readany/core/services/character-lens-service");
           const { saveCharacterLensNote: saveCharacterNote } = await import(
             "@readany/core/services/lens-note-service"
           );
@@ -2412,35 +2492,33 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
               bookKey,
               detections.map((detection) => ({
                 ...detection,
-                appearances: findCharacterAppearances(
-                  detection,
-                  sectionTexts,
-                  sectionIndex,
-                ).map((appearance) => {
-                  const sectionDoc = sectionDocuments.get(appearance.chapterIndex);
-                  const view = viewRef.current;
-                  if (!sectionDoc?.body || !view) return appearance;
-                  const walker = sectionDoc.createTreeWalker(
-                    sectionDoc.body,
-                    NodeFilter.SHOW_TEXT,
-                  );
-                  while (walker.nextNode()) {
-                    const node = walker.currentNode as Text;
-                    const match = findCharacterNameMatch(detection, node.nodeValue || "");
-                    if (!match) continue;
-                    try {
-                      const range = sectionDoc.createRange();
-                      range.setStart(node, match.start);
-                      range.setEnd(node, match.end);
-                      const cfi = view.getCFI(appearance.chapterIndex, range);
-                      if (cfi) return { ...appearance, cfi };
-                    } catch {
-                      return appearance;
+                appearances: findCharacterAppearances(detection, sectionTexts, sectionIndex).map(
+                  (appearance) => {
+                    const sectionDoc = sectionDocuments.get(appearance.chapterIndex);
+                    const view = viewRef.current;
+                    if (!sectionDoc?.body || !view) return appearance;
+                    const walker = sectionDoc.createTreeWalker(
+                      sectionDoc.body,
+                      NodeFilter.SHOW_TEXT,
+                    );
+                    while (walker.nextNode()) {
+                      const node = walker.currentNode as Text;
+                      const match = findCharacterNameMatch(detection, node.nodeValue || "");
+                      if (!match) continue;
+                      try {
+                        const range = sectionDoc.createRange();
+                        range.setStart(node, match.start);
+                        range.setEnd(node, match.end);
+                        const cfi = view.getCFI(appearance.chapterIndex, range);
+                        if (cfi) return { ...appearance, cfi };
+                      } catch {
+                        return appearance;
+                      }
+                      break;
                     }
-                    break;
-                  }
-                  return appearance;
-                }),
+                    return appearance;
+                  },
+                ),
               })),
             );
             const profiles = store.getBookProfiles(bookKey);
@@ -2498,14 +2576,29 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
       [bookDoc, bookKey, convertTOC, refreshCharacterLensDoc],
     );
 
+    const scheduleCharacterLens = useCallback(
+      (doc: Document, sectionIndex: number, delay = 0) => {
+        const tasks = characterLensTasksRef.current;
+        tasks.get(doc)?.();
+        const cancel = scheduleIdleTask(() => {
+          tasks.delete(doc);
+          if (!doc.defaultView) return;
+          return analyzeCharacterLensDoc(doc, sectionIndex);
+        }, delay);
+        tasks.set(doc, cancel);
+      },
+      [analyzeCharacterLensDoc],
+    );
+
     useEffect(() => {
       analyzeCurrentCharacterLensRef.current = async () => {
         const contents = viewRef.current?.renderer?.getContents?.() ?? [];
         for (const content of contents) {
           if (content?.doc) {
-            await analyzeCharacterLensDoc(
+            scheduleCharacterLens(
               content.doc as Document,
               typeof content.index === "number" ? content.index : 0,
+              0,
             );
           }
         }
@@ -2513,7 +2606,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
       return () => {
         analyzeCurrentCharacterLensRef.current = null;
       };
-    }, [analyzeCharacterLensDoc]);
+    }, [scheduleCharacterLens]);
 
     // --- Section load handler ---
     // Use stable ref-based handler so openBook can register it once and it always
@@ -2573,8 +2666,8 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           }
         })();
 
-        void applyWordLensToDoc(detail.doc as Document);
-        void analyzeCharacterLensDoc(detail.doc as Document, detail.index ?? 0);
+        scheduleWordLens(detail.doc as Document, 300);
+        scheduleCharacterLens(detail.doc as Document, detail.index ?? 0, 700);
       },
       [
         appTheme,
@@ -2585,8 +2678,8 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         isFixedLayout,
         format,
         applyPdfPageThemeFilter,
-        applyWordLensToDoc,
-        analyzeCharacterLensDoc,
+        scheduleWordLens,
+        scheduleCharacterLens,
       ],
     );
     const docLoadHandlerRef = useRef(docLoadHandlerImpl);

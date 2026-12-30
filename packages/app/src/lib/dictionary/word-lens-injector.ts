@@ -1,12 +1,17 @@
-import {
-  scanWordLensText,
-  type DictionaryLookupResult,
-  type WordLensLevel,
-} from "@readany/core";
+import { type DictionaryLookupResult, type WordLensLevel, scanWordLensText } from "@readany/core";
 
 const STYLE_ID = "readany-word-lens-style";
 const ROOT_CLASS = "readany-word-lens";
 const CLICK_HANDLER_KEY = "__readany_word_lens_click_installed";
+
+export interface WordLensAnchor {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
 
 function installStyles(doc: Document): void {
   if (doc.getElementById(STYLE_ID)) return;
@@ -67,9 +72,7 @@ function shouldSkipNode(node: Text): boolean {
   const parent = node.parentElement;
   if (!parent) return true;
   return Boolean(
-    parent.closest(
-      `ruby, rt, rp, script, style, .readany-translation, .${ROOT_CLASS}`,
-    ),
+    parent.closest(`ruby, rt, rp, script, style, .readany-translation, .${ROOT_CLASS}`),
   );
 }
 
@@ -94,7 +97,12 @@ export function injectWordLensAnnotations(
   for (const node of nodes) {
     if (annotated >= maxAnnotations) break;
     const source = node.nodeValue ?? "";
-    const tokens = scanWordLensText(source, glossary, level, Math.min(10, maxAnnotations - annotated));
+    const tokens = scanWordLensText(
+      source,
+      glossary,
+      level,
+      Math.min(10, maxAnnotations - annotated),
+    );
     if (!tokens.length) continue;
 
     const fragment = doc.createDocumentFragment();
@@ -125,7 +133,7 @@ export function injectWordLensAnnotations(
 
 export function installWordLensClickHandler(
   doc: Document,
-  onLookup: (word: string) => void,
+  onLookup: (word: string, anchor?: WordLensAnchor) => void,
 ): void {
   const docWithFlag = doc as Document & { [CLICK_HANDLER_KEY]?: boolean };
   if (docWithFlag[CLICK_HANDLER_KEY]) return;
@@ -137,7 +145,16 @@ export function installWordLensClickHandler(
     event.preventDefault();
     event.stopPropagation();
     const word = ruby.dataset.word || ruby.dataset.displayWord || ruby.textContent || "";
-    if (word.trim()) onLookup(word.trim());
+    if (!word.trim()) return;
+    const rect = ruby.getBoundingClientRect();
+    onLookup(word.trim(), {
+      left: rect.left,
+      top: rect.top,
+      right: rect.right,
+      bottom: rect.bottom,
+      width: rect.width,
+      height: rect.height,
+    });
   });
 }
 

@@ -36,12 +36,12 @@ import { useReaderStore } from "@/stores/reader-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import { useTTSStore } from "@/stores/tts-store";
 import { useChapterTranslation } from "@readany/core/hooks";
+import { createStylusAnnotation } from "@readany/core/reader";
 import { getPlatformService, lookupDictionary, saveWordLensNote } from "@readany/core/services";
 import { getCSSFontFace, useFontStore, useReadingSessionStore } from "@readany/core/stores";
-import { useDictionaryStore } from "@readany/core/stores/dictionary-store";
 import { useCharacterLensStore } from "@readany/core/stores/character-lens-store";
+import { useDictionaryStore } from "@readany/core/stores/dictionary-store";
 import { useRubyStore } from "@readany/core/stores/ruby-store";
-import { createStylusAnnotation } from "@readany/core/reader";
 import { splitNarrationText } from "@readany/core/tts";
 import type { CitationPart, HighlightColor } from "@readany/core/types";
 import { eventBus } from "@readany/core/utils/event-bus";
@@ -79,6 +79,37 @@ const REFLOWABLE_CHARACTERS_PER_LOCATION = 1500;
 const MAX_TRACKED_LOCATION_DELTA = 20;
 const MAX_TRACKED_PAGE_DELTA = 20;
 const MAX_TRACKED_FRACTION_DELTA = 0.08;
+
+interface DictionaryAnchor {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+function getDictionaryPopoverPosition(anchor?: DictionaryAnchor): { x: number; y: number } {
+  if (!anchor) {
+    return {
+      x: Math.max(16, window.innerWidth / 2 - 160),
+      y: Math.max(80, window.innerHeight * 0.18),
+    };
+  }
+  const width = 320;
+  const estimatedHeight = 240;
+  const gap = 10;
+  const margin = 12;
+  const centeredX = anchor.left + anchor.width / 2 - width / 2;
+  const x = Math.max(margin, Math.min(centeredX, window.innerWidth - width - margin));
+  const aboveY = anchor.top - estimatedHeight - gap;
+  const belowY = anchor.bottom + gap;
+  const y =
+    aboveY >= margin
+      ? aboveY
+      : Math.min(belowY, Math.max(margin, window.innerHeight - estimatedHeight - margin));
+  return { x, y };
+}
 const INITIAL_PROGRESS_RESTORE_GUARD_MS = 1800;
 const PROGRAMMATIC_NAV_GUARD_MS = 1200;
 const FIXED_LAYOUT_ZOOM_MIN = 0.5;
@@ -3176,11 +3207,8 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
                 onToggleSearch={handleToggleSearch}
                 onToggleToc={handleToggleToc}
                 onToggleChat={handleToggleChat}
-                onLookupWord={(word) =>
-                  void handleDictionaryLookup(word, {
-                    x: window.innerWidth / 2 - 160,
-                    y: Math.max(80, window.innerHeight * 0.18),
-                  })
+                onLookupWord={(word, anchor) =>
+                  void handleDictionaryLookup(word, getDictionaryPopoverPosition(anchor))
                 }
                 onLookupCharacter={(name) => setSelectedCharacterName(name)}
                 onCharacterLensStatus={setCharacterLensStatus}

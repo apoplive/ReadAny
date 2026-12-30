@@ -23,7 +23,8 @@ export const ZLIBRARY_MIRRORS = [
 
 const MAX_DOWNLOAD_BYTES = 300 * 1024 * 1024;
 const PAGE_LIMIT = 30;
-const USER_AGENT = "ReadAny Z-Library importer (+https://github.com/ReadAny/ReadAny)";
+const USER_AGENT =
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const LOGIN_PATHS = ["/rpc.php", "/eapi/user/login"] as const;
 
 type Fetcher = (url: string, options?: FetchOptions) => Promise<Response>;

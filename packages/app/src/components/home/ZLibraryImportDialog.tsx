@@ -116,6 +116,8 @@ export function ZLibraryImportDialog({ onClose }: { onClose: () => void }) {
   const [connected, setConnected] = useState(false);
   const [loadingSaved, setLoadingSaved] = useState(true);
   const [discovering, setDiscovering] = useState(false);
+  const [autoConnecting, setAutoConnecting] = useState(false);
+  const [manualConnecting, setManualConnecting] = useState(false);
   const [importing, setImporting] = useState(false);
   const [imported, setImported] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState("");
@@ -137,6 +139,9 @@ export function ZLibraryImportDialog({ onClose }: { onClose: () => void }) {
     reset,
   } = useBookSourceBrowser();
   const busy = browsing || importing || discovering;
+  const formControlsDisabled =
+    importing || discovering || (browsing && !autoConnecting && !manualConnecting);
+  const connectDisabled = importing || discovering || manualConnecting;
   const displayedError = error || (errorReason ? reasonMessage(t, errorReason) : "");
 
   const persist = useCallback(async (next: StoredConfig) => {
@@ -227,12 +232,13 @@ export function ZLibraryImportDialog({ onClose }: { onClose: () => void }) {
         setFormat(savedFormat);
         if (!autoConnected.current && saved.userId && saved.userKey) {
           autoConnected.current = true;
+          setAutoConnecting(true);
           void connectWith({
             ...saved,
             baseUrl: savedBaseUrl,
             language: savedLanguage,
             format: savedFormat,
-          });
+          }).finally(() => setAutoConnecting(false));
         }
       })
       .finally(() => {
@@ -244,10 +250,21 @@ export function ZLibraryImportDialog({ onClose }: { onClose: () => void }) {
   }, [connectWith]);
 
   const handleConnect = () => {
-    void connectWith({ baseUrl, email, password, userId, userKey, language, format });
+    if (autoConnecting) {
+      reset();
+      setAutoConnecting(false);
+    }
+    setManualConnecting(true);
+    void connectWith({ baseUrl, email, password, userId, userKey, language, format }).finally(() =>
+      setManualConnecting(false),
+    );
   };
 
   const handleDiscover = async () => {
+    if (autoConnecting) {
+      reset();
+      setAutoConnecting(false);
+    }
     setDiscovering(true);
     setError("");
     try {
@@ -340,13 +357,13 @@ export function ZLibraryImportDialog({ onClose }: { onClose: () => void }) {
                   placeholder={ZLIBRARY_DEFAULT_URL}
                   value={baseUrl}
                   onChange={(event) => setBaseUrl(event.target.value)}
-                  disabled={busy}
+                  disabled={formControlsDisabled}
                 />
                 <Button
                   type="button"
                   variant="outline"
                   onClick={() => void handleDiscover()}
-                  disabled={busy}
+                  disabled={formControlsDisabled}
                 >
                   {discovering ? (
                     <Loader2 className="size-4 animate-spin" />
@@ -369,7 +386,7 @@ export function ZLibraryImportDialog({ onClose }: { onClose: () => void }) {
                   autoComplete="username"
                   value={email}
                   onChange={(event) => setEmail(event.target.value)}
-                  disabled={busy}
+                  disabled={formControlsDisabled}
                 />
               </div>
               <div className="space-y-1.5">
@@ -381,7 +398,7 @@ export function ZLibraryImportDialog({ onClose }: { onClose: () => void }) {
                   autoComplete="current-password"
                   value={password}
                   onChange={(event) => setPassword(event.target.value)}
-                  disabled={busy}
+                  disabled={formControlsDisabled}
                 />
               </div>
             </div>
@@ -391,7 +408,11 @@ export function ZLibraryImportDialog({ onClose }: { onClose: () => void }) {
                 <label className="text-sm font-medium" htmlFor="zlibrary-language">
                   {t("library.zlibrary.language", "搜索语言")}
                 </label>
-                <Select value={language} onValueChange={setLanguage} disabled={busy}>
+                <Select
+                  value={language}
+                  onValueChange={setLanguage}
+                  disabled={formControlsDisabled}
+                >
                   <SelectTrigger id="zlibrary-language">
                     <SelectValue />
                   </SelectTrigger>
@@ -408,7 +429,7 @@ export function ZLibraryImportDialog({ onClose }: { onClose: () => void }) {
                 <label className="text-sm font-medium" htmlFor="zlibrary-format">
                   {t("library.zlibrary.format", "搜索格式")}
                 </label>
-                <Select value={format} onValueChange={setFormat} disabled={busy}>
+                <Select value={format} onValueChange={setFormat} disabled={formControlsDisabled}>
                   <SelectTrigger id="zlibrary-format">
                     <SelectValue />
                   </SelectTrigger>
@@ -439,14 +460,14 @@ export function ZLibraryImportDialog({ onClose }: { onClose: () => void }) {
                   placeholder="remix_userid"
                   value={userId}
                   onChange={(event) => setUserId(event.target.value)}
-                  disabled={busy}
+                  disabled={formControlsDisabled}
                 />
                 <PasswordInput
                   aria-label="remix_userkey"
                   placeholder="remix_userkey"
                   value={userKey}
                   onChange={(event) => setUserKey(event.target.value)}
-                  disabled={busy}
+                  disabled={formControlsDisabled}
                 />
                 <p className="text-xs leading-5 text-muted-foreground sm:col-span-2">
                   {t(
@@ -464,7 +485,12 @@ export function ZLibraryImportDialog({ onClose }: { onClose: () => void }) {
               )}
             </p>
 
-            <Button type="button" className="w-full" onClick={handleConnect} disabled={busy}>
+            <Button
+              type="button"
+              className="w-full"
+              onClick={handleConnect}
+              disabled={connectDisabled}
+            >
               {busy ? <Loader2 className="size-4 animate-spin" /> : <BookOpen className="size-4" />}
               {busy
                 ? t("library.zlibrary.connecting", "正在连接…")
