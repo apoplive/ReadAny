@@ -25,6 +25,8 @@ describe("character lens matching", () => {
       2,
     );
     expect(appearances.map((item) => item.chapterIndex)).toEqual([0, 1]);
+    expect(appearances[0]?.excerpt).toContain("Lizzy met her sister.");
+    expect(appearances[1]?.excerpt).toContain("Elizabeth wrote a letter.");
   });
 
   it("uses the vector index and ignores matches from unread chapters", async () => {

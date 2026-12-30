@@ -2,6 +2,7 @@ export interface CharacterAppearance {
   chapterIndex: number;
   chapterTitle: string;
   cfi?: string;
+  excerpt?: string;
 }
 
 export interface CharacterLensProfile {

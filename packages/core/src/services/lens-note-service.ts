@@ -78,8 +78,13 @@ export function buildCharacterLensNoteContent(profile: CharacterLensProfile): st
   }
   if (profile.appearances.length) {
     sections.push(
-      `**出现章节**\n\n${profile.appearances
-        .map((appearance) => `- ${appearance.chapterTitle || `第 ${appearance.chapterIndex + 1} 章`}`)
+      `**出现片段**\n\n${profile.appearances
+        .map((appearance) => {
+          const chapter = appearance.chapterTitle || `第 ${appearance.chapterIndex + 1} 章`;
+          return appearance.excerpt
+            ? `- **${chapter}**：${appearance.excerpt}`
+            : `- **${chapter}**`;
+        })
         .join("\n")}`,
     );
   }

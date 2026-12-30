@@ -52,8 +52,8 @@ describe("lens notes", () => {
       aliases: ["Lizzy"],
       identity: "Bennet 家二女儿",
       appearances: [
-        { chapterIndex: 0, chapterTitle: "Chapter 1" },
-        { chapterIndex: 2, chapterTitle: "Chapter 3" },
+        { chapterIndex: 0, chapterTitle: "Chapter 1", excerpt: "Elizabeth met her sister." },
+        { chapterIndex: 2, chapterTitle: "Chapter 3", excerpt: "Elizabeth wrote a letter." },
       ],
       updatedAt: 100,
     };
@@ -63,6 +63,7 @@ describe("lens notes", () => {
     expect(content).toContain("Bennet 家二女儿");
     expect(content).toContain("Lizzy");
     expect(content).toContain("Chapter 1");
+    expect(content).toContain("Elizabeth met her sister.");
     expect(highlight.text).toBe("Elizabeth");
     expect(highlight.color).toBe("purple");
     expect(highlight.cfi).toBe("");

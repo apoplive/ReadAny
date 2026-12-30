@@ -1,6 +1,10 @@
 use base64::Engine;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
+#[cfg(target_os = "linux")]
+use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -149,6 +153,466 @@ async fn read_cookie_header(window: &WebviewWindow, urls: Vec<Url>) -> Result<St
         .join("; "))
 }
 
+#[cfg(target_os = "linux")]
+fn first_exec_argument(line: &str) -> Option<String> {
+    let value = line.trim().strip_prefix("Exec=")?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let mut result = String::new();
+    let mut chars = value.chars();
+    let mut quote: Option<char> = None;
+    while let Some(character) = chars.next() {
+        match quote {
+            Some(active) if character == active => quote = None,
+            Some(_) if character == '\\' => {
+                if let Some(escaped) = chars.next() {
+                    result.push(escaped);
+                }
+            }
+            Some(_) => result.push(character),
+            None if character == '"' || character == '\'' => quote = Some(character),
+            None if character == '\\' => {
+                if let Some(escaped) = chars.next() {
+                    result.push(escaped);
+                }
+            }
+            None if character.is_whitespace() => break,
+            None => result.push(character),
+        }
+    }
+    (!result.is_empty()).then_some(result)
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_linux_default_browser() -> Result<(String, String), String> {
+    let desktop_id = Command::new("xdg-settings")
+        .args(["get", "default-web-browser"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "Unable to determine the default desktop browser".to_string())?;
+    let mut application_dirs = Vec::<PathBuf>::new();
+    if let Some(data_home) = std::env::var_os("XDG_DATA_HOME") {
+        application_dirs.push(PathBuf::from(data_home).join("applications"));
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        application_dirs.push(PathBuf::from(&home).join(".local/share/applications"));
+        application_dirs.push(PathBuf::from(&home).join(".local/share/flatpak/exports/share/applications"));
+    }
+    application_dirs.extend([
+        PathBuf::from("/usr/local/share/applications"),
+        PathBuf::from("/usr/share/applications"),
+        PathBuf::from("/var/lib/flatpak/exports/share/applications"),
+    ]);
+    let executable = application_dirs
+        .iter()
+        .map(|directory| directory.join(&desktop_id))
+        .find(|path| path.is_file())
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|contents| {
+            contents
+                .lines()
+                .find(|line| line.trim_start().starts_with("Exec="))
+                .and_then(first_exec_argument)
+        })
+        .or_else(|| desktop_id.strip_suffix(".desktop").map(str::to_string))
+        .ok_or_else(|| "Unable to resolve the default browser executable".to_string())?;
+    Ok((executable, desktop_id))
+}
+
+#[cfg(target_os = "linux")]
+fn firefox_user_agent(executable: &str) -> String {
+    let version = Command::new(executable)
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .and_then(|output| output.split_whitespace().last().map(str::to_string))
+        .filter(|value| value.chars().next().is_some_and(|character| character.is_ascii_digit()))
+        .unwrap_or_else(|| "128.0".to_string());
+    format!("Mozilla/5.0 (X11; Linux x86_64; rv:{version}) Gecko/20100101 Firefox/{version}")
+}
+
+#[cfg(target_os = "linux")]
+fn browser_executable_version(executable: &str) -> String {
+    Command::new(executable)
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .and_then(|output| {
+            output
+                .split_whitespace()
+                .find(|part| part.chars().next().is_some_and(|character| character.is_ascii_digit()))
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "131.0.0.0".to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn chromium_user_agent(executable: &str, desktop_id: &str) -> String {
+    let version = browser_executable_version(executable);
+    let major = version.split('.').next().unwrap_or("131");
+    let chrome_version = format!("{major}.0.0.0");
+    let lower = desktop_id.to_ascii_lowercase();
+    let product = if lower.contains("edge") {
+        format!(" Chrome/{chrome_version} Safari/537.36 Edg/{version}")
+    } else if lower.contains("opera") {
+        format!(" Chrome/{chrome_version} Safari/537.36 OPR/{version}")
+    } else {
+        format!(" Chrome/{chrome_version} Safari/537.36")
+    };
+    format!("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko){product}")
+}
+
+#[cfg(target_os = "linux")]
+fn copy_cookie_database(database: &Path) -> Result<PathBuf, String> {
+    let snapshot = std::env::temp_dir().join(format!(
+        "readany-wenku8-cookies-{}.sqlite",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::copy(database, &snapshot)
+        .map_err(|error| format!("Failed to copy browser cookies: {error}"))?;
+    let wal = PathBuf::from(format!("{}-wal", database.display()));
+    let snapshot_wal = PathBuf::from(format!("{}-wal", snapshot.display()));
+    if wal.is_file() {
+        let _ = std::fs::copy(wal, &snapshot_wal);
+    }
+    Ok(snapshot)
+}
+
+#[cfg(target_os = "linux")]
+fn load_firefox_wenku8_cookies(database: &Path) -> Result<(String, bool, bool), String> {
+    if !database.is_file() {
+        return Ok((String::new(), false, false));
+    }
+    let snapshot = copy_cookie_database(database)?;
+    let snapshot_wal = PathBuf::from(format!("{}-wal", snapshot.display()));
+    let connection = rusqlite::Connection::open_with_flags(
+        &snapshot,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|error| format!("Failed to open browser cookies: {error}"))?;
+    let _ = connection.busy_timeout(Duration::from_millis(800));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    let mut statement = connection
+        .prepare(
+            "SELECT name, value FROM moz_cookies \
+             WHERE (host = 'www.wenku8.net' OR host = '.wenku8.net' OR host = 'wenku8.net') \
+             AND (expiry = 0 OR expiry > ?1) \
+             ORDER BY CASE host WHEN 'www.wenku8.net' THEN 0 WHEN '.wenku8.net' THEN 1 ELSE 2 END, name",
+        )
+        .map_err(|error| format!("Failed to read browser cookies: {error}"))?;
+    let rows = statement
+        .query_map([now], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|error| format!("Failed to query browser cookies: {error}"))?;
+    let mut cookies = BTreeMap::new();
+    for row in rows {
+        let (name, value) = row.map_err(|error| format!("Failed to read browser cookie: {error}"))?;
+        cookies.insert(name, value);
+    }
+    let has_login = cookies.contains_key("jieqiUserInfo");
+    let has_clearance = cookies.contains_key("cf_clearance");
+    let cookie = cookies
+        .into_iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    drop(statement);
+    drop(connection);
+    let _ = std::fs::remove_file(&snapshot);
+    let _ = std::fs::remove_file(&snapshot_wal);
+    Ok((cookie, has_login, has_clearance))
+}
+
+#[cfg(target_os = "linux")]
+fn chromium_password_candidates() -> Vec<String> {
+    let mut passwords = vec!["peanuts".to_string()];
+    for application in ["chrome", "chromium", "microsoft-edge", "brave-browser"] {
+        if let Ok(output) = Command::new("secret-tool")
+            .args(["lookup", "application", application])
+            .output()
+        {
+            if output.status.success() {
+                if let Ok(password) = String::from_utf8(output.stdout) {
+                    let password = password.trim_end_matches(['\r', '\n']).to_string();
+                    if !password.is_empty() && !passwords.contains(&password) {
+                        passwords.push(password);
+                    }
+                }
+            }
+        }
+    }
+    passwords
+}
+
+#[cfg(target_os = "linux")]
+fn decrypt_chromium_cookie(encrypted: &[u8], host: &str) -> Option<String> {
+    use aes::Aes128;
+    use cbc::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+    use sha2::{Digest, Sha256};
+
+    if encrypted.starts_with(b"v10") || encrypted.starts_with(b"v11") {
+        let ciphertext = &encrypted[3..];
+        let iv = [b' '; 16];
+        for password in chromium_password_candidates() {
+            let mut key = [0u8; 16];
+            pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password.as_bytes(), b"saltysalt", 1, &mut key);
+            let mut buffer = ciphertext.to_vec();
+            let Ok(decrypted) = cbc::Decryptor::<Aes128>::new(&key.into(), &iv.into())
+                .decrypt_padded_mut::<Pkcs7>(&mut buffer)
+            else {
+                continue;
+            };
+            let mut value = decrypted.to_vec();
+            let host_hash = Sha256::digest(host.as_bytes());
+            if value.len() >= 32 && value[..32] == host_hash[..] {
+                value.drain(..32);
+            }
+            return Some(String::from_utf8_lossy(&value).to_string());
+        }
+        return None;
+    }
+    String::from_utf8(encrypted.to_vec()).ok()
+}
+
+#[cfg(target_os = "linux")]
+fn load_chromium_wenku8_cookies(database: &Path) -> Result<(String, bool, bool), String> {
+    if !database.is_file() {
+        return Ok((String::new(), false, false));
+    }
+    let snapshot = copy_cookie_database(database)?;
+    let snapshot_wal = PathBuf::from(format!("{}-wal", snapshot.display()));
+    let connection = rusqlite::Connection::open_with_flags(
+        &snapshot,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|error| format!("Failed to open Chromium cookies: {error}"))?;
+    let _ = connection.busy_timeout(Duration::from_millis(800));
+    let mut statement = connection
+        .prepare(
+            "SELECT host_key, name, value, encrypted_value, expires_utc FROM cookies \
+             WHERE host_key IN ('www.wenku8.net', '.wenku8.net', 'wenku8.net')",
+        )
+        .map_err(|error| format!("Failed to read Chromium cookies: {error}"))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })
+        .map_err(|error| format!("Failed to query Chromium cookies: {error}"))?;
+    let now_chromium = (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+        + 11_644_473_600_000)
+        * 1000;
+    let mut cookies = BTreeMap::new();
+    for row in rows {
+        let (host, name, plain, encrypted, expires) =
+            row.map_err(|error| format!("Failed to read Chromium cookie: {error}"))?;
+        if expires != 0 && expires < now_chromium {
+            continue;
+        }
+        let value = if !plain.is_empty() {
+            plain
+        } else if let Some(decrypted) = decrypt_chromium_cookie(&encrypted, &host) {
+            decrypted
+        } else {
+            continue;
+        };
+        cookies.insert(name, value);
+    }
+    let has_login = cookies.contains_key("jieqiUserInfo");
+    let has_clearance = cookies.contains_key("cf_clearance");
+    let cookie = cookies
+        .into_iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    drop(statement);
+    drop(connection);
+    let _ = std::fs::remove_file(&snapshot);
+    let _ = std::fs::remove_file(&snapshot_wal);
+    Ok((cookie, has_login, has_clearance))
+}
+
+#[cfg(target_os = "linux")]
+fn firefox_cookie_databases() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        roots.push(home.join(".mozilla/firefox"));
+        roots.push(home.join("snap/firefox/common/.mozilla/firefox"));
+        roots.push(home.join(".var/app/org.mozilla.firefox/.mozilla/firefox"));
+    }
+    let mut databases = Vec::new();
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let database = entry.path().join("cookies.sqlite");
+            if database.is_file() {
+                databases.push(database);
+            }
+        }
+    }
+    databases
+}
+
+#[cfg(target_os = "linux")]
+fn load_default_firefox_session() -> Option<(String, bool, bool)> {
+    let mut fallback = None;
+    for database in firefox_cookie_databases() {
+        let Ok(session) = load_firefox_wenku8_cookies(&database) else {
+            continue;
+        };
+        if session.1 && session.2 && !session.0.is_empty() {
+            return Some(session);
+        }
+        if fallback.is_none() && !session.0.is_empty() {
+            fallback = Some(session);
+        }
+    }
+    fallback
+}
+
+#[cfg(target_os = "linux")]
+fn chromium_cookie_databases() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        for directory in [
+            ".config/google-chrome",
+            ".config/chromium",
+            ".config/microsoft-edge",
+            ".config/BraveSoftware/Brave-Browser",
+            ".config/vivaldi",
+        ] {
+            roots.push(home.join(directory));
+        }
+    }
+    let mut databases = Vec::new();
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            for relative in ["Network/Cookies", "Cookies"] {
+                let database = entry.path().join(relative);
+                if database.is_file() {
+                    databases.push(database);
+                    break;
+                }
+            }
+        }
+    }
+    databases
+}
+
+#[cfg(target_os = "linux")]
+fn load_default_chromium_session() -> Option<(String, bool, bool)> {
+    let mut fallback = None;
+    for database in chromium_cookie_databases() {
+        let Ok(session) = load_chromium_wenku8_cookies(&database) else {
+            continue;
+        };
+        if session.1 && session.2 && !session.0.is_empty() {
+            return Some(session);
+        }
+        if fallback.is_none() && !session.0.is_empty() {
+            fallback = Some(session);
+        }
+    }
+    fallback
+}
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
+pub async fn establish_wenku8_session(
+    _app: AppHandle,
+    url: String,
+) -> Result<WebSessionInfo, String> {
+    let requested_url = if url.trim().is_empty() {
+        WENKU8_LOGIN_URL.to_string()
+    } else {
+        url
+    };
+    let login_url = wenku8_login_url(&requested_url)?;
+    let (browser, desktop_id) = resolve_linux_default_browser()?;
+    let desktop_lower = desktop_id.to_ascii_lowercase();
+    let is_firefox = desktop_lower.contains("firefox")
+        || Path::new(&browser)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.to_ascii_lowercase().contains("firefox"));
+    let is_chromium = ["chrome", "chromium", "edge", "brave", "vivaldi", "opera"]
+        .iter()
+        .any(|name| desktop_lower.contains(name));
+    if !is_firefox && !is_chromium {
+        return Err(format!("Unsupported default browser: {desktop_id}"));
+    }
+    let load_session = || {
+        if is_firefox {
+            load_default_firefox_session()
+        } else {
+            load_default_chromium_session()
+        }
+    };
+    let user_agent = if is_firefox {
+        firefox_user_agent(&browser)
+    } else {
+        chromium_user_agent(&browser, &desktop_id)
+    };
+    if let Some((cookie, has_login, has_clearance)) = load_session() {
+        if has_login && has_clearance {
+            eprintln!("[Wenku8] Reusing verified default browser session");
+            return Ok(WebSessionInfo { user_agent, cookie });
+        }
+    }
+
+    eprintln!("[Wenku8] Opening default browser ({desktop_id}) for {login_url}");
+    Command::new("xdg-open")
+        .arg(login_url.as_str())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("Failed to open the default browser: {error}"))?;
+    let deadline = tokio::time::Instant::now() + SESSION_TIMEOUT;
+    loop {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        if let Some((cookie, has_login, has_clearance)) = load_session() {
+            if has_login && has_clearance {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                eprintln!("[Wenku8] Default browser verification completed");
+                return Ok(WebSessionInfo { user_agent, cookie });
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err("Wenku8 browser verification timed out".to_string());
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 #[tauri::command]
 pub async fn establish_wenku8_session(
     app: AppHandle,

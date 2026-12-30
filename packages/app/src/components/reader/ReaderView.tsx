@@ -52,11 +52,9 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { BookmarkRibbon } from "./BookmarkRibbon";
 import { CharacterLensPopover } from "./CharacterLensPopover";
-import { CharacterLensStatus } from "./CharacterLensStatus";
 import { DictionaryPopover } from "./DictionaryPopover";
 import type {
   BookSelection,
-  CharacterLensAnalysisStatus,
   FoliateViewerHandle,
   RelocateDetail,
   TOCItem,
@@ -603,8 +601,6 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   );
   const characterLensEnabled = bookCharacterLensEnabled ?? characterLensGlobalEnabled;
   const characterProfiles = useCharacterLensStore((state) => state.books[bookId]?.profiles);
-  const [characterLensStatus, setCharacterLensStatus] =
-    useState<CharacterLensAnalysisStatus | null>(null);
 
   const isBookmarked = bookmarks.some(
     (b) => b.bookId === bookId && b.cfi === readerTab?.currentCfi,
@@ -2002,16 +1998,6 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
     void foliateRef.current?.refreshCharacterLens();
   }, [foliateReady, characterLensEnabled, characterProfiles, currentSectionIndex]);
 
-  useEffect(() => {
-    if (!characterLensEnabled) {
-      setCharacterLensStatus(null);
-      return;
-    }
-    if (characterLensStatus?.phase !== "complete") return;
-    const timer = window.setTimeout(() => setCharacterLensStatus(null), 5000);
-    return () => window.clearTimeout(timer);
-  }, [characterLensEnabled, characterLensStatus]);
-
   const handleAskAI = useCallback(() => {
     if (selection?.text) {
       // Store in sessionStorage in case ChatPanel is not mounted yet
@@ -3224,7 +3210,6 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
                   setSelectedCharacterAnchor(anchor ?? null);
                   setSelectedCharacterName(name);
                 }}
-                onCharacterLensStatus={setCharacterLensStatus}
               />
             ) : isLoading ? (
               <div className="absolute inset-0 flex items-center justify-center bg-background">
@@ -3234,14 +3219,6 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
                 </div>
               </div>
             ) : null}
-
-            {characterLensEnabled && characterLensStatus && (
-              <CharacterLensStatus
-                status={characterLensStatus}
-                onRetry={() => void foliateRef.current?.refreshCharacterLens()}
-                onClose={() => setCharacterLensStatus(null)}
-              />
-            )}
 
             <StylusAnnotationOverlay
               active={showStylusAnnotation}
