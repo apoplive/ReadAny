@@ -34,8 +34,6 @@ jobs:
           java-version: "17"
 
       - uses: pnpm/action-setup@v6
-        with:
-          version: 9
 
       - name: Install dependencies
         run: pnpm install
@@ -144,8 +142,6 @@ jobs:
           node-version: "20"
 
       - uses: pnpm/action-setup@v6
-        with:
-          version: 9
 
       - uses: dtolnay/rust-toolchain@stable
         with:
