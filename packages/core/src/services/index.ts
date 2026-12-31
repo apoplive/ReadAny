@@ -27,6 +27,7 @@ export type {
 } from "./book-external-info";
 export {
   getLemmaCandidates,
+  filterWordLensGlossary,
   getWordLensGlossary,
   getWordLensMinLength,
   installDictionaryDirectory,
@@ -41,6 +42,8 @@ export {
   detectCharactersWithVectorIndex,
   characterNameMatchesText,
   findCharacterAppearances,
+  getCharacterNameTerms,
+  mergeCharacterDetections,
 } from "./character-lens-service";
 export type {
   AnalyzeCharactersInput,

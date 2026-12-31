@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { useCharacterLensStore } from "../stores/character-lens-store";
 import {
   characterNameMatchesText,
   detectCharactersWithVectorIndex,
@@ -149,6 +150,32 @@ describe("character lens matching", () => {
       { name: "Ann", aliases: ["Annie", "小安"], identity: "protagonist" },
       { name: "Ben", aliases: [], identity: "Ann's brother" },
     ]);
+  });
+
+  it("does not overwrite an earlier identity with spoilers discovered later", () => {
+    useCharacterLensStore.setState({ books: {} });
+    useCharacterLensStore.getState().upsertCharacters("book", [
+      {
+        name: "Ann",
+        aliases: [],
+        identity: "A traveler",
+        appearances: [],
+      },
+    ]);
+    useCharacterLensStore.getState().upsertCharacters("book", [
+      {
+        name: "ann",
+        aliases: ["Annie"],
+        identity: "The hidden prince",
+        appearances: [],
+      },
+    ]);
+
+    expect(useCharacterLensStore.getState().getBookProfiles("book")[0]).toMatchObject({
+      name: "Ann",
+      aliases: ["Annie"],
+      identity: "A traveler",
+    });
   });
 });
 

@@ -1022,7 +1022,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           doc,
           glossary,
           state.wordLensLevel,
-          56,
+          100,
           () => !doc.defaultView || !doc.body?.isConnected,
         );
       },
@@ -1058,7 +1058,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         return injectCharacterLensAnnotationsAsync(
           doc,
           profiles,
-          80,
+          300,
           () => !doc.defaultView || !doc.body?.isConnected,
         );
       },
@@ -2514,7 +2514,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           return;
         }
         await backfillCharacterAppearanceExcerpts(doc, sectionIndex);
-        if (store.isSectionScanned(bookKey, sectionIndex)) {
+        if (!force && store.isSectionScanned(bookKey, sectionIndex)) {
           const annotationCount = await refreshCharacterLensDoc(doc);
           onCharacterLensStatusRef.current?.({
             phase: "complete",
@@ -2525,7 +2525,12 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           });
           return;
         }
-        if (characterAnalysisInFlightRef.current.has(sectionIndex)) return;
+        if (characterAnalysisInFlightRef.current.has(sectionIndex)) {
+          if (!force) return;
+          while (characterAnalysisInFlightRef.current.has(sectionIndex)) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+        }
         characterAnalysisInFlightRef.current.add(sectionIndex);
 
         try {
@@ -2537,7 +2542,6 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           });
           const chapterText = (doc.body?.innerText || doc.body?.textContent || "").trim();
           if (chapterText.length < 40) {
-            store.markSectionScanned(bookKey, sectionIndex);
             onCharacterLensStatusRef.current?.({
               phase: "complete",
               sectionIndex,

@@ -5259,25 +5259,19 @@ html, body {
       (doc.head || doc.documentElement).appendChild(style);
     }
 
-    function wordLensRestoreBase(el) {
-      var text = '';
-      for (var i = 0; i < el.childNodes.length; i++) {
-        var node = el.childNodes[i];
-        if (node.nodeType === 3) text += node.nodeValue || '';
-        else if (node.nodeType === 1) {
-          var tag = String(node.localName || '').toLowerCase();
-          if (tag !== 'rt' && tag !== 'rp') text += wordLensRestoreBase(node);
-        }
-      }
-      return text;
-    }
-
     function wordLensRemove(doc) {
       if (!doc) return;
       var rubies = doc.querySelectorAll('ruby.' + WORD_LENS_CLASS);
       for (var i = 0; i < rubies.length; i++) {
         var ruby = rubies[i];
-        if (ruby.parentNode) ruby.parentNode.replaceChild(doc.createTextNode(wordLensRestoreBase(ruby)), ruby);
+        if (!ruby.parentNode) continue;
+        var fragment = doc.createDocumentFragment();
+        for (var j = 0; j < ruby.childNodes.length; j++) {
+          var child = ruby.childNodes[j];
+          var tag = child.nodeType === 1 ? String(child.localName || '').toLowerCase() : '';
+          if (tag !== 'rt' && tag !== 'rp') fragment.appendChild(child.cloneNode(true));
+        }
+        ruby.parentNode.replaceChild(fragment, ruby);
       }
     }
 
@@ -5290,6 +5284,8 @@ html, body {
       var lower = String(word || '').toLowerCase().replace(/[’‘]/g, "'");
       var result = [lower];
       function add(value) { if (value && value.length >= 2 && result.indexOf(value) < 0) result.push(value); }
+      var irregular = { am: ['be'], are: ['be'], been: ['be'], being: ['be'], children: ['child'], did: ['do'], does: ['do'], gone: ['go'], had: ['have'], has: ['have'], is: ['be'], men: ['man'], mice: ['mouse'], people: ['person'], ran: ['run'], saw: ['see'], took: ['take'], was: ['be'], went: ['go'], were: ['be'], women: ['woman'], worse: ['bad'], worst: ['bad'] };
+      if (irregular[lower]) irregular[lower].forEach(add);
       if (/ies$/.test(lower) && lower.length > 4) add(lower.slice(0, -3) + 'y');
       if (/ves$/.test(lower) && lower.length > 4) { add(lower.slice(0, -3) + 'f'); add(lower.slice(0, -3) + 'fe'); }
       if (/ing$/.test(lower) && lower.length > 5) { var ingStem = lower.slice(0, -3); add(ingStem); add(ingStem + 'e'); if (ingStem.length > 2 && ingStem.slice(-1) === ingStem.slice(-2, -1)) add(ingStem.slice(0, -1)); }
@@ -5315,13 +5311,33 @@ html, body {
       var minLatin = wordLensMinLatin(_wordLensLevel);
       var minCjk = Math.max(2, Math.min(6, Math.floor(minLatin / 2) + 1));
       var regex = /[A-Za-z][A-Za-z'’-]*/g;
+      var words = [];
       var match;
-      while ((match = regex.exec(text)) && tokens.length < maxTokens) {
-        var word = match[0];
-        if (word.length < minLatin) continue;
-        var found = wordLensLookupGloss(word);
-        if (!found) continue;
-        tokens.push({ start: match.index, end: match.index + word.length, word: word, matched: found.matched, gloss: found.gloss });
+      while ((match = regex.exec(text))) words.push({ word: match[0], index: match.index });
+      var commonWords = { about: true, after: true, again: true, against: true, always: true, another: true, because: true, before: true, being: true, between: true, could: true, doing: true, during: true, every: true, first: true, from: true, have: true, having: true, herself: true, himself: true, house: true, into: true, itself: true, might: true, more: true, most: true, never: true, other: true, ought: true, people: true, place: true, right: true, same: true, should: true, since: true, some: true, still: true, such: true, than: true, that: true, their: true, them: true, then: true, there: true, these: true, they: true, thing: true, think: true, this: true, those: true, through: true, time: true, under: true, until: true, very: true, want: true, were: true, what: true, when: true, where: true, which: true, while: true, will: true, with: true, would: true, your: true, yourself: true };
+      for (var wi = 0; wi < words.length && tokens.length < maxTokens;) {
+        var selected = null;
+        var maxWords = Math.min(6, words.length - wi);
+        for (var count = maxWords; count >= 1; count--) {
+          var first = words[wi];
+          var last = words[wi + count - 1];
+          var start = first.index;
+          var end = last.index + last.word.length;
+          var candidate = text.slice(start, end).toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
+          if (count > 1) {
+            var phraseGloss = _wordLensGlossary[candidate];
+            if (phraseGloss && candidate.length >= minLatin) selected = { start: start, end: end, word: text.slice(start, end), matched: candidate, gloss: phraseGloss, count: count };
+            if (selected) break;
+            continue;
+          }
+          if (first.word.length < minLatin || commonWords[first.word.toLowerCase()]) continue;
+          var found = wordLensLookupGloss(first.word);
+          if (found) selected = { start: start, end: end, word: first.word, matched: found.matched, gloss: found.gloss, count: 1 };
+        }
+        if (!selected) { wi++; continue; }
+        for (var oi = selected.start; oi < selected.end; oi++) occupied[oi] = true;
+        tokens.push({ start: selected.start, end: selected.end, word: selected.word, matched: selected.matched, gloss: selected.gloss });
+        wi += selected.count;
       }
       for (var i = 0; i < text.length && tokens.length < maxTokens; i++) {
         if (occupied[i] || !/[\u3400-\u9fff]/.test(text.charAt(i))) continue;
@@ -5354,14 +5370,14 @@ html, body {
         var value = current.nodeValue || '';
         if (!value.trim()) continue;
         var parent = current.parentElement;
-        if (!parent || (parent.closest && parent.closest('ruby, rt, rp, script, style, .readany-translation, .' + WORD_LENS_CLASS))) continue;
+        if (!parent || (parent.closest && parent.closest('ruby, rt, rp, script, style, .readany-translation, .' + WORD_LENS_CLASS + ', .' + CHARACTER_LENS_CLASS))) continue;
         textNodes.push(current);
       }
       var annotated = 0;
-      for (var n = 0; n < textNodes.length && annotated < 48; n++) {
+      for (var n = 0; n < textNodes.length && annotated < 100; n++) {
         var node = textNodes[n];
         var source = node.nodeValue || '';
-        var tokens = wordLensScan(source, Math.min(10, 48 - annotated));
+        var tokens = wordLensScan(source, Math.min(10, 100 - annotated));
         if (!tokens.length) continue;
         var fragment = doc.createDocumentFragment();
         var cursor = 0;
@@ -5390,7 +5406,12 @@ html, body {
     function getCurrentWordLensDoc() {
       if (view && view.renderer && view.renderer.getContents) {
         var contents = view.renderer.getContents();
-        if (contents && contents.length && contents[0] && contents[0].doc) return contents[0].doc;
+        if (contents && contents.length) {
+          for (var i = 0; i < contents.length; i++) {
+            if (contents[i] && contents[i].doc && contents[i].index === currentSectionIndex) return contents[i].doc;
+          }
+          if (contents[0] && contents[0].doc) return contents[0].doc;
+        }
       }
       var iframes = document.querySelectorAll('iframe');
       for (var i = 0; i < iframes.length; i++) {
@@ -5454,15 +5475,19 @@ html, body {
         _wordLensGlossary = parsed && typeof parsed === 'object' ? parsed : {};
         _wordLensLevel = level || 'B1';
         _wordLensEnabled = Object.keys(_wordLensGlossary).length > 0;
-        var doc = getCurrentWordLensDoc();
-        if (doc) doInjectWordLens(doc);
+        var docs = getLoadedLensDocs();
+        for (var i = 0; i < docs.length; i++) {
+          if (_wordLensEnabled) doInjectWordLens(docs[i]);
+          else wordLensRemove(docs[i]);
+        }
       } catch(e) { console.error('[WordLens] Failed to set glossary:', e); }
     };
 
     window.removeWordLens = function() {
       _wordLensEnabled = false;
       _wordLensGlossary = {};
-      wordLensRemove(getCurrentWordLensDoc());
+      var docs = getLoadedLensDocs();
+      for (var i = 0; i < docs.length; i++) wordLensRemove(docs[i]);
     };
 
     // ─── Character Lens annotations ───
@@ -5500,11 +5525,13 @@ html, body {
 
     function characterLensNames() {
       var names = [];
+      var genericAliases = { '侦探': true, '偵探': true, '主任侦探': true, '主任偵探': true, '警官': true, '警察': true, '警探': true, '刑警': true, '助手': true, '秘书': true, '秘書': true, '医生': true, '醫生': true, '医师': true, '醫師': true, '老师': true, '老師': true, '教授': true, '学生': true, '學生': true, '同学': true, '同學': true, '律师': true, '律師': true, '记者': true, '記者': true, '编辑': true, '編輯': true, '司机': true, '司機': true, '船长': true, '船長': true, '主人': true, '管家': true, '仆人': true, '僕人': true, '侍女': true, '先生': true, '小姐': true, '女士': true, '夫人': true, '太太': true, '大人': true, '老板': true, '老闆': true, '掌柜': true, '掌櫃': true, '青年': true, '男子': true, '女子': true, '少年': true, '少女': true, '老人': true, '妇人': true, '婦人': true, mister: true, sir: true, madam: true, miss: true, mrs: true, mr: true, ms: true, doctor: true, teacher: true, professor: true, student: true, captain: true, master: true, servant: true, butler: true, inspector: true, officer: true, police: true, assistant: true, secretary: true, lawyer: true, reporter: true, journalist: true, driver: true };
       for (var i = 0; i < _characterLensProfiles.length; i++) {
         var profile = _characterLensProfiles[i];
         var values = [profile.name].concat(profile.aliases || []);
         for (var j = 0; j < values.length; j++) {
           var value = String(values[j] || '').trim();
+          if (j > 0 && genericAliases[value.toLowerCase()]) continue;
           if (value) names.push({ value: value, profile: profile });
         }
       }
@@ -5532,16 +5559,16 @@ html, body {
       while ((current = walker.nextNode())) {
         if (!(current.nodeValue || '').trim()) continue;
         var parent = current.parentElement;
-        if (!parent || (parent.closest && parent.closest('span.' + CHARACTER_LENS_CLASS + ', ruby, rt, rp, script, style, .readany-translation'))) continue;
+        if (!parent || (parent.closest && parent.closest('span.' + CHARACTER_LENS_CLASS + ', rt, rp, script, style, .readany-translation'))) continue;
         nodes.push(current);
       }
       var annotated = 0;
-      for (var n = 0; n < nodes.length && annotated < 80; n++) {
+      for (var n = 0; n < nodes.length && annotated < 300; n++) {
         var node = nodes[n];
         var source = node.nodeValue || '';
         var fragment = doc.createDocumentFragment();
         var cursor = 0;
-        while (cursor < source.length && annotated < 80) {
+        while (cursor < source.length && annotated < 300) {
           var next = null;
           for (var i = 0; i < names.length; i++) {
             var from = cursor;

@@ -2,7 +2,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useDictionaryStore } from "../stores/dictionary-store";
 import type { ISyncBackend } from "../sync/sync-backend";
-import { syncDictionaryPacks } from "./dictionary-service";
+import {
+  installDictionaryFiles,
+  lookupDictionary,
+  syncDictionaryPacks,
+} from "./dictionary-service";
 import { type IPlatformService, setPlatformService } from "./platform";
 
 describe("dictionary sync", () => {
@@ -45,13 +49,47 @@ describe("dictionary sync", () => {
     try {
       const result = await syncDictionaryPacks(backend);
       const secondResult = await syncDictionaryPacks(backend);
-      expect(result.skipped).toBe(1);
-      expect(secondResult.skipped).toBe(1);
+      expect(result.failed).toBe(1);
+      expect(secondResult.failed).toBe(1);
       expect(warn).toHaveBeenCalledTimes(1);
     } finally {
       warn.mockRestore();
     }
 
     expect(get).not.toHaveBeenCalled();
+  });
+
+  it("loads and looks up a dictionary with more entries than the argument limit", async () => {
+    const files = new Map<string, string>();
+    setPlatformService({
+      platformType: "desktop",
+      isMobile: false,
+      isDesktop: true,
+      getDataDir: async () => "/data/readany",
+      joinPath: async (...parts: string[]) => parts.join("/"),
+      mkdir: async () => {},
+      writeTextFile: async (path: string, value: string) => {
+        files.set(path, value);
+      },
+      readTextFile: async (path: string) => files.get(path) ?? "",
+    } as unknown as IPlatformService);
+    const entries: Record<string, string> = {};
+    for (let index = 0; index < 200_000; index++) {
+      entries[`word${index}`] = `definition ${index}`;
+    }
+    useDictionaryStore.setState({ dictionaries: [] });
+
+    const installed = await installDictionaryFiles([
+      {
+        name: "large.json",
+        data: new TextEncoder().encode(JSON.stringify({ name: "Large", entries })),
+      },
+    ]);
+
+    expect(installed[0]?.entryCount).toBe(200_000);
+    await expect(lookupDictionary("word199999")).resolves.toMatchObject({
+      matchedWord: "word199999",
+      entries: [{ definition: "definition 199999" }],
+    });
   });
 });

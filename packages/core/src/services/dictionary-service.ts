@@ -24,11 +24,18 @@ const OVERSIZED_DICTIONARY_SYNC_KEY = "dictionary_sync_oversized_v1";
 const packCache = new Map<string, DictionaryEntry[]>();
 const lookupCache = new Map<string, DictionaryLookupResult | null>();
 let glossaryCache: Promise<Map<string, string>> | null = null;
+let dictionaryIndexCache: DictionaryIndex | null = null;
 const MAX_LOOKUP_CACHE_ENTRIES = 256;
+
+interface DictionaryIndex {
+  entries: DictionaryEntry[];
+  byWord: Map<string, DictionaryEntry[]>;
+}
 
 function clearLookupCache(): void {
   lookupCache.clear();
   glossaryCache = null;
+  dictionaryIndexCache = null;
 }
 
 function cacheLookup(
@@ -356,7 +363,7 @@ export async function syncDictionaryPacks(
   );
   let uploaded = 0;
   let downloaded = 0;
-  let skipped = 0;
+  const skipped = 0;
   let failed = 0;
   let ignoredStateChanged = false;
 
@@ -391,7 +398,7 @@ export async function syncDictionaryPacks(
       continue;
     }
     if (platform.isMobile && file.size > MAX_MOBILE_DICTIONARY_PACK_BYTES) {
-      skipped++;
+      failed++;
       if (ignoredOversized.get(id) !== file.size) {
         ignoredOversized.set(id, file.size);
         ignoredStateChanged = true;
@@ -449,7 +456,8 @@ async function loadInstalledEntries(): Promise<DictionaryEntry[]> {
   const all: DictionaryEntry[] = [];
   for (const dictionary of dictionaries) {
     try {
-      all.push(...(await readPackEntries(dictionary.id)));
+      const entries = await readPackEntries(dictionary.id);
+      for (const entry of entries) all.push(entry);
     } catch (error) {
       console.warn(`[Dictionary] Failed to load ${dictionary.name}:`, error);
     }
@@ -457,17 +465,25 @@ async function loadInstalledEntries(): Promise<DictionaryEntry[]> {
   return all;
 }
 
-function findEntries(entries: DictionaryEntry[], query: string): DictionaryEntry[] | null {
-  const candidates = getLemmaCandidates(query);
-  const index = new Map<string, DictionaryEntry[]>();
+async function getDictionaryIndex(): Promise<DictionaryIndex> {
+  if (dictionaryIndexCache) return dictionaryIndexCache;
+  const entries = await loadInstalledEntries();
+  const byWord = new Map<string, DictionaryEntry[]>();
   for (const entry of entries) {
     const key = normalizeWord(entry.word);
-    const current = index.get(key);
+    if (!key) continue;
+    const current = byWord.get(key);
     if (current) current.push(entry);
-    else index.set(key, [entry]);
+    else byWord.set(key, [entry]);
   }
+  dictionaryIndexCache = { entries, byWord };
+  return dictionaryIndexCache;
+}
+
+function findEntries(index: DictionaryIndex, query: string): DictionaryEntry[] | null {
+  const candidates = getLemmaCandidates(query);
   for (const candidate of candidates) {
-    const matches = index.get(candidate);
+    const matches = index.byWord.get(candidate);
     if (matches?.length) return matches;
   }
   return null;
@@ -477,17 +493,17 @@ export async function lookupDictionary(query: string): Promise<DictionaryLookupR
   const normalized = normalizeWord(query);
   if (!normalized) return null;
   if (lookupCache.has(normalized)) return lookupCache.get(normalized) ?? null;
-  const entries = await loadInstalledEntries();
-  if (!entries.length) return cacheLookup(normalized, null);
+  const index = await getDictionaryIndex();
+  if (!index.entries.length) return cacheLookup(normalized, null);
 
   if (normalized.split(/\s+/).length > 1) {
-    const direct = findEntries(entries, normalized);
+    const direct = findEntries(index, normalized);
     if (direct) {
       return cacheLookup(normalized, { query, matchedWord: direct[0].word, entries: direct });
     }
     const words = normalized.match(/[a-z][a-z'’-]{1,}|[\u3400-\u9fff]{2,}/g) ?? [];
     for (const word of words) {
-      const match = findEntries(entries, word);
+      const match = findEntries(index, word);
       if (match) {
         return cacheLookup(normalized, { query, matchedWord: match[0].word, entries: match });
       }
@@ -495,7 +511,7 @@ export async function lookupDictionary(query: string): Promise<DictionaryLookupR
     return cacheLookup(normalized, null);
   }
 
-  const match = findEntries(entries, normalized);
+  const match = findEntries(index, normalized);
   return cacheLookup(
     normalized,
     match ? { query, matchedWord: match[0].word, entries: match } : null,
@@ -513,7 +529,7 @@ function compactGloss(definition: string): string {
 
 async function buildWordLensGlossary(): Promise<Map<string, string>> {
   const glossary = new Map<string, string>();
-  for (const entry of await loadInstalledEntries()) {
+  for (const entry of (await getDictionaryIndex()).entries) {
     const word = normalizeWord(entry.word);
     const gloss = compactGloss(entry.definition);
     if (!word || !gloss || word.length > 48) continue;
@@ -531,6 +547,27 @@ export async function getWordLensGlossary(): Promise<Map<string, string>> {
     });
   }
   return glossaryCache;
+}
+
+export function filterWordLensGlossary(
+  glossary: Map<string, string>,
+  level: WordLensLevel,
+): Map<string, string> {
+  const filtered = new Map<string, string>();
+  const minLatinLength = getWordLensMinLength(level);
+  const minCjkLength = Math.max(2, Math.min(6, Math.floor(minLatinLength / 2) + 1));
+  for (const [word, gloss] of glossary) {
+    if (/^[a-z][a-z' -]*$/u.test(word)) {
+      const parts = word.split(/\s+/);
+      if (word.length < minLatinLength) continue;
+      if (parts.length === 1 && COMMON_WORDS.has(word)) continue;
+      filtered.set(word, gloss);
+    } else if (/^[\u3400-\u9fff]{2,12}$/u.test(word)) {
+      if (Array.from(word).length < minCjkLength) continue;
+      filtered.set(word, gloss);
+    }
+  }
+  return filtered;
 }
 
 export function getWordLensMinLength(level: WordLensLevel): number {
@@ -639,21 +676,53 @@ export function scanWordLensText(
   const occupied = new Uint8Array(text.length);
 
   const latin = /[A-Za-z][A-Za-z'’-]*/g;
-  while (tokens.length < maxTokens) {
-    const match = latin.exec(text);
-    if (!match) break;
-    const word = match[0];
-    if (word.length < minLatinLength || COMMON_WORDS.has(word.toLowerCase())) continue;
-    const found = lookupGloss(glossary, word);
-    if (!found) continue;
-    for (let index = match.index; index < match.index + word.length; index++) occupied[index] = 1;
+  const words = Array.from(text.matchAll(latin));
+  for (let wordIndex = 0; wordIndex < words.length && tokens.length < maxTokens; ) {
+    const maxPhraseWords = Math.min(6, words.length - wordIndex);
+    let matched:
+      | {
+          start: number;
+          end: number;
+          word: string;
+          matchedWord: string;
+          gloss: string;
+          words: number;
+        }
+      | undefined;
+    for (let count = maxPhraseWords; count >= 1; count--) {
+      const first = words[wordIndex];
+      const last = words[wordIndex + count - 1];
+      const start = first.index ?? 0;
+      const end = (last.index ?? 0) + last[0].length;
+      const word = text.slice(start, end);
+      if (count > 1) {
+        const normalized = normalizeWord(word);
+        const gloss = glossary.get(normalized);
+        if (gloss && normalized.length >= minLatinLength) {
+          matched = { start, end, word, matchedWord: normalized, gloss, words: count };
+          break;
+        }
+        continue;
+      }
+      if (word.length < minLatinLength || COMMON_WORDS.has(word.toLowerCase())) continue;
+      const found = lookupGloss(glossary, word);
+      if (found) {
+        matched = { start, end, word, matchedWord: found.matched, gloss: found.gloss, words: 1 };
+      }
+    }
+    if (!matched) {
+      wordIndex += 1;
+      continue;
+    }
+    for (let index = matched.start; index < matched.end; index++) occupied[index] = 1;
     tokens.push({
-      start: match.index,
-      end: match.index + word.length,
-      word,
-      matchedWord: found.matched,
-      gloss: found.gloss,
+      start: matched.start,
+      end: matched.end,
+      word: matched.word,
+      matchedWord: matched.matchedWord,
+      gloss: matched.gloss,
     });
+    wordIndex += matched.words;
   }
 
   for (let index = 0; index < text.length && tokens.length < maxTokens; index++) {

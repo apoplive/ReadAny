@@ -24,6 +24,7 @@ export interface CharacterLensStoreState {
   getBookProfiles: (bookId: string) => CharacterLensProfile[];
   upsertCharacters: (bookId: string, characters: CharacterLensUpsert[]) => void;
   markSectionScanned: (bookId: string, sectionIndex: number) => void;
+  clearSectionScanned: (bookId: string, sectionIndex: number) => void;
   isSectionScanned: (bookId: string, sectionIndex: number) => boolean;
   clearBook: (bookId: string) => void;
 }
@@ -55,7 +56,9 @@ export const useCharacterLensStore = create<CharacterLensStoreState>()(
         return state.bookCharacterLensSettings[bookId] ?? state.enabled;
       },
       getBookProfiles: (bookId) =>
-        Object.values(get().books[bookId]?.profiles ?? {}).sort((a, b) => a.name.localeCompare(b.name)),
+        Object.values(get().books[bookId]?.profiles ?? {}).sort((a, b) =>
+          a.name.localeCompare(b.name),
+        ),
       upsertCharacters: (bookId, characters) =>
         set((state) => {
           const current = state.books[bookId] ?? emptyBookState();
@@ -71,8 +74,10 @@ export const useCharacterLensStore = create<CharacterLensStoreState>()(
             }
             profiles[key] = {
               name: existing?.name || character.name,
-              aliases: Array.from(new Set([...(existing?.aliases ?? []), ...character.aliases])).slice(0, 16),
-              identity: character.identity || existing?.identity || "",
+              aliases: Array.from(
+                new Set([...(existing?.aliases ?? []), ...character.aliases]),
+              ).slice(0, 16),
+              identity: existing?.identity || character.identity || "",
               appearances: Array.from(existingAppearances.values()).sort(
                 (a, b) => a.chapterIndex - b.chapterIndex,
               ),
@@ -99,6 +104,18 @@ export const useCharacterLensStore = create<CharacterLensStoreState>()(
                   [String(sectionIndex)]: Date.now(),
                 },
               },
+            },
+          };
+        }),
+      clearSectionScanned: (bookId, sectionIndex) =>
+        set((state) => {
+          const current = state.books[bookId] ?? emptyBookState();
+          const scannedSections = { ...current.scannedSections };
+          delete scannedSections[String(sectionIndex)];
+          return {
+            books: {
+              ...state.books,
+              [bookId]: { ...current, scannedSections },
             },
           };
         }),

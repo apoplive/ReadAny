@@ -462,18 +462,50 @@ function prepareMdxRuntime(): void {
   getTextDecoderConstructor();
 }
 
+export function resolveMdxLinkedEntries(
+  sources: Array<{ word: string; definition: string }>,
+): DictionaryEntry[] {
+  const entries: DictionaryEntry[] = [];
+  const normalizedSources = sources
+    .map((item) => ({ word: item.word.trim(), definition: item.definition }))
+    .filter((item) => item.word);
+  const byWord = new Map<string, { word: string; definition: string }>();
+  for (const item of normalizedSources) {
+    const key = item.word.toLocaleLowerCase();
+    if (!byWord.has(key)) byWord.set(key, item);
+  }
+  const linkedDefinition = (source: { word: string; definition: string }): string => {
+    let current = source.definition;
+    const visited = new Set<string>();
+    for (let depth = 0; depth < 16; depth++) {
+      const target = current.match(/@@@LINK\s*=\s*([^\r\n<]+)/i)?.[1]?.trim();
+      if (!target) break;
+      const key = target.toLocaleLowerCase();
+      if (visited.has(key)) return "";
+      visited.add(key);
+      const next = byWord.get(key);
+      if (!next) return "";
+      current = next.definition;
+    }
+    return current.match(/@@@LINK\s*=/i) ? "" : current;
+  };
+  for (const item of normalizedSources) {
+    const definition = cleanMdxDefinition(linkedDefinition(item));
+    if (definition) entries.push({ word: item.word, definition });
+  }
+  return entries;
+}
+
 export async function parseMdxDictionaryFile(
   file: DictionaryImportFile,
 ): Promise<Omit<DictionaryPack, "id" | "importedAt"> | null> {
   if (extension(file.name) !== ".mdx") return null;
   prepareMdxRuntime();
   const parsed = parseMdx(file.data);
-  const entries: DictionaryEntry[] = [];
-  for (const item of parsed.entries) {
-    const word = item.word.trim();
-    const definition = cleanMdxDefinition(item.definition);
-    if (word && definition) entries.push({ word, definition });
-  }
+  const sources = parsed.entries
+    .map((item) => ({ word: item.word.trim(), definition: item.definition }))
+    .filter((item) => item.word);
+  const entries = resolveMdxLinkedEntries(sources);
   if (!entries.length) throw new Error("MDX 词典中没有可用的词条");
   return {
     name: parsed.title?.trim() || baseName(file.name),

@@ -76,6 +76,14 @@ export function CharacterLensModal({
                 <Text style={[styles.chapterText, { color: colors.foreground }]} numberOfLines={1}>
                   {getChapterLabel(appearance.chapterIndex, appearance.chapterTitle)}
                 </Text>
+                {appearance.excerpt ? (
+                  <Text
+                    style={[styles.excerptText, { color: colors.mutedForeground }]}
+                    numberOfLines={3}
+                  >
+                    {appearance.excerpt}
+                  </Text>
+                ) : null}
               </TouchableOpacity>
             ))
           ) : (
@@ -144,5 +152,10 @@ const styles = StyleSheet.create({
   },
   chapterText: {
     fontSize: 14,
+  },
+  excerptText: {
+    fontSize: 12,
+    lineHeight: 18,
+    marginTop: 4,
   },
 });

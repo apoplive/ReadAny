@@ -256,11 +256,11 @@ export function ReaderToolbar({
           className={`relative h-7 w-7 ${
             isCharacterLensAnalyzed ? "bg-primary/10 text-primary" : ""
           }`}
-          disabled={isCharacterLensAnalyzing || isCharacterLensAnalyzed}
+          disabled={isCharacterLensAnalyzing}
           onClick={onCharacterLensAnalyze}
           title={
             isCharacterLensAnalyzed
-              ? t("characterLens.analyzed", "本章已分析")
+              ? t("characterLens.analyzeAgain", "重新分析本章")
               : t("characterLens.manualAnalyze", "透镜分析")
           }
           aria-label={t("characterLens.manualAnalyze", "透镜分析")}

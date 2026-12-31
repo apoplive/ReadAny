@@ -113,6 +113,7 @@
       "openCatalog": "打开轻小说书源",
       "catalog": "轻小说目录",
       "chooseDownload": "选择下载范围",
+      "analyzeAgain": "重新分析本章",
       "search": "搜索轻小说",
       "badFeed": "该地址没有返回有效的轻小说目录。",
       "sessionTitle": "验证并登录轻小说文库",

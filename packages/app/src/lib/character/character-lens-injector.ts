@@ -1,4 +1,5 @@
 import type { CharacterLensProfile } from "@readany/core/types";
+import { getCharacterNameTerms } from "@readany/core/services";
 
 const STYLE_ID = "readany-character-lens-style";
 const CLASS_NAME = "readany-character-lens";
@@ -65,7 +66,7 @@ function shouldSkipNode(node: Text): boolean {
   const parent = node.parentElement;
   if (!parent) return true;
   return Boolean(
-    parent.closest(`span.${CLASS_NAME}, ruby, rt, rp, script, style, .readany-translation`),
+    parent.closest(`span.${CLASS_NAME}, rt, rp, script, style, .readany-translation`),
   );
 }
 
@@ -80,7 +81,7 @@ export function injectCharacterLensAnnotations(
 
   const names: MatchName[] = [];
   for (const profile of profiles) {
-    for (const value of [profile.name, ...profile.aliases]) {
+    for (const value of getCharacterNameTerms(profile)) {
       const trimmed = value.trim();
       if (trimmed) names.push({ value: trimmed, profile });
     }
@@ -160,7 +161,7 @@ export async function injectCharacterLensAnnotationsAsync(
 
   const names: MatchName[] = [];
   for (const profile of profiles) {
-    for (const value of [profile.name, ...profile.aliases]) {
+    for (const value of getCharacterNameTerms(profile)) {
       const trimmed = value.trim();
       if (trimmed) names.push({ value: trimmed, profile });
     }

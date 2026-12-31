@@ -47,24 +47,18 @@ function installStyles(doc: Document): void {
   doc.head?.appendChild(style);
 }
 
-function restoreRubyBase(ruby: Element): string {
-  let text = "";
-  for (const node of Array.from(ruby.childNodes)) {
-    if (node.nodeType === Node.TEXT_NODE) {
-      text += node.nodeValue ?? "";
-    } else if (node.nodeType === Node.ELEMENT_NODE) {
-      const element = node as Element;
-      const tag = element.localName?.toLowerCase();
-      if (tag !== "rt" && tag !== "rp") text += restoreRubyBase(element);
-    }
-  }
-  return text;
-}
-
 export function removeWordLensAnnotations(doc: Document): void {
   for (const ruby of Array.from(doc.querySelectorAll(`ruby.${ROOT_CLASS}`))) {
-    const replacement = doc.createTextNode(restoreRubyBase(ruby));
-    ruby.parentNode?.replaceChild(replacement, ruby);
+    if (!ruby.parentNode) continue;
+    const fragment = doc.createDocumentFragment();
+    for (const node of Array.from(ruby.childNodes)) {
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        const tag = (node as Element).localName?.toLowerCase();
+        if (tag === "rt" || tag === "rp") continue;
+      }
+      fragment.appendChild(node.cloneNode(true));
+    }
+    ruby.parentNode.replaceChild(fragment, ruby);
   }
 }
 
@@ -72,7 +66,9 @@ function shouldSkipNode(node: Text): boolean {
   const parent = node.parentElement;
   if (!parent) return true;
   return Boolean(
-    parent.closest(`ruby, rt, rp, script, style, .readany-translation, .${ROOT_CLASS}`),
+    parent.closest(
+      `ruby, rt, rp, script, style, .readany-translation, .${ROOT_CLASS}, .readany-character-lens`,
+    ),
   );
 }
 

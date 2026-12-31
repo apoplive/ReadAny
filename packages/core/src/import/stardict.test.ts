@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { parseAllStarDictFiles, parseJsonDictionaryFile, parseStarDictFiles } from "./stardict";
 import {
   getLemmaCandidates,
   getWordLensMinLength,
   scanWordLensText,
 } from "../services/dictionary-service";
+import {
+  parseAllStarDictFiles,
+  parseJsonDictionaryFile,
+  parseStarDictFiles,
+  resolveMdxLinkedEntries,
+} from "./stardict";
 
 const encoder = new TextEncoder();
 
@@ -77,6 +82,20 @@ describe("StarDict import", () => {
     });
     expect(parsed?.entries).toEqual([{ word: "serendipity", definition: "happy accident" }]);
   });
+
+  it("follows MDX link entries to their target definitions", () => {
+    expect(
+      resolveMdxLinkedEntries([
+        { word: "color", definition: "<b>a hue</b>" },
+        { word: "colour", definition: "@@@LINK=color" },
+        { word: "tone", definition: "@@@LINK=colour" },
+      ]),
+    ).toEqual([
+      { word: "color", definition: "a hue" },
+      { word: "colour", definition: "a hue" },
+      { word: "tone", definition: "a hue" },
+    ]);
+  });
 });
 
 describe("Word Lens", () => {
@@ -105,5 +124,13 @@ describe("Word Lens", () => {
     ]);
     const tokens = scanWordLensText("阅读理解很重要", glossary, "B1");
     expect(tokens[0]?.word).toBe("阅读理解");
+  });
+
+  it("matches English dictionary phrases before individual words", () => {
+    const glossary = new Map([["take care of", "look after"]]);
+    const text = "Please take care of the garden.";
+    const tokens = scanWordLensText(text, glossary, "B1");
+    expect(tokens).toHaveLength(1);
+    expect(tokens[0]).toMatchObject({ word: "take care of", matchedWord: "take care of" });
   });
 });

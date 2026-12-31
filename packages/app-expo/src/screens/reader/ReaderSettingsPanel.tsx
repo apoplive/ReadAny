@@ -715,6 +715,9 @@ function CharacterLensSettingsRow({
   const profileCount = useCharacterLensStore(
     (state) => Object.keys(state.books[bookId]?.profiles ?? {}).length,
   );
+  const scannedSectionCount = useCharacterLensStore(
+    (state) => Object.keys(state.books[bookId]?.scannedSections ?? {}).length,
+  );
   const setBookEnabled = useCharacterLensStore((state) => state.setBookEnabled);
   const clearBook = useCharacterLensStore((state) => state.clearBook);
   const enabled = bookEnabled ?? globalEnabled;
@@ -740,7 +743,7 @@ function CharacterLensSettingsRow({
       <Text style={[s.settingLabel, { fontSize: 10, opacity: 0.55 }]}>
         {t("characterLens.aiHint", "自动或手动分析章节时会调用“设置 → AI”中当前启用的模型与 API。")}
       </Text>
-      {profileCount > 0 ? (
+      {profileCount > 0 || scannedSectionCount > 0 ? (
         <TouchableOpacity onPress={() => clearBook(bookId)}>
           <Text style={{ color: colors.mutedForeground, fontSize: 11, textDecorationLine: "underline" }}>
             {t("characterLens.clearWithCount", "清除人物缓存（{{count}}）", { count: profileCount })}

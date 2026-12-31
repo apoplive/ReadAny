@@ -1953,7 +1953,10 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
       setDictionaryLookup({ query, position, result: null, loading: true });
       try {
         const result = await lookupDictionary(query);
-        if (result?.entries.length) {
+        setDictionaryLookup((current) =>
+          current?.query === query ? { ...current, result, loading: false } : current,
+        );
+        if (result?.entries.length) try {
           await saveWordLensNote({
             bookId,
             word: result.matchedWord || query,
@@ -1961,10 +1964,9 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
             chapterTitle: currentChapterTitleRef.current || readerTab?.chapterTitle,
           });
           await loadAnnotations(bookId);
+        } catch (noteError) {
+          console.warn("[Dictionary] Failed to save lookup note:", noteError);
         }
-        setDictionaryLookup((current) =>
-          current?.query === query ? { ...current, result, loading: false } : current,
-        );
       } catch (error) {
         console.error("[Dictionary] Lookup failed:", error);
         setDictionaryLookup((current) =>
@@ -2000,7 +2002,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   }, [foliateReady, characterProfiles, currentSectionIndex]);
 
   const handleManualCharacterLensAnalysis = useCallback(async () => {
-    if (characterLensManualInFlightRef.current || currentCharacterSectionScanned) return;
+    if (characterLensManualInFlightRef.current) return;
     characterLensManualInFlightRef.current = true;
     setManualCharacterLensAnalyzing(true);
     try {
@@ -2009,7 +2011,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
       characterLensManualInFlightRef.current = false;
       setManualCharacterLensAnalyzing(false);
     }
-  }, [currentCharacterSectionScanned]);
+  }, []);
 
   const handleAskAI = useCallback(() => {
     if (selection?.text) {

@@ -725,7 +725,7 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
         (function() {
           try {
             if (window.setWordLensGlossary) {
-              window.setWordLensGlossary(${JSON.stringify(glossaryJson)}, ${JSON.stringify(level)});
+              window.setWordLensGlossary(${glossaryJson}, ${JSON.stringify(level)});
             }
           } catch(e) { console.error('[WebView] setWordLensGlossary error:', e); }
         })();
