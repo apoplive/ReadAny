@@ -1004,9 +1004,16 @@ export function ReaderScreen({ route, navigation }: Props) {
     void (async () => {
       try {
         const sectionTexts = await bridge.getSectionTexts(currentIndex, currentIndex + 2);
-        const paragraphs = await bridge.getChapterParagraphs();
-        const paragraphText = paragraphs.map((paragraph) => paragraph.text).join("\n").trim();
         const currentSection = sectionTexts.find((section) => section.index === currentIndex);
+        let paragraphText = "";
+        if (!currentSection?.text.trim()) {
+          const paragraphs = await bridge.getChapterParagraphs();
+          paragraphText = paragraphs
+            .map((paragraph) => paragraph.text)
+            .join("\n")
+            .trim()
+            .slice(0, 100_000);
+        }
         const indexedSectionTexts = currentSection
           ? sectionTexts
           : [
