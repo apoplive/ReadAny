@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   getLemmaCandidates,
+  getWordLensMinCjkLength,
   getWordLensMinLength,
   scanWordLensText,
 } from "../services/dictionary-service";
@@ -124,6 +125,13 @@ describe("Word Lens", () => {
     ]);
     const tokens = scanWordLensText("阅读理解很重要", glossary, "B1");
     expect(tokens[0]?.word).toBe("阅读理解");
+  });
+
+  it("allows common two-character Chinese words at beginner levels", () => {
+    expect(getWordLensMinCjkLength("A1")).toBe(2);
+    expect(getWordLensMinCjkLength("B1")).toBe(3);
+    const tokens = scanWordLensText("他被虐待了", new Map([["虐待", "残酷对待"]]), "A1");
+    expect(tokens.map((token) => token.word)).toEqual(["虐待"]);
   });
 
   it("matches English dictionary phrases before individual words", () => {

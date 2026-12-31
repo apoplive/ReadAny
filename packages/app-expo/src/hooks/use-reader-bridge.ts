@@ -23,6 +23,7 @@ export interface RelocateEvent {
 export interface SelectionEvent {
   text: string;
   cfi: string;
+  surroundingText?: string;
   position: {
     x: number;
     y: number;
@@ -722,8 +723,9 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
     `);
   }, []);
 
-  const setWordLensGlossary = useCallback((glossary: Record<string, string>, level: string) => {
-    const glossaryJson = JSON.stringify(glossary);
+  const setWordLensGlossary = useCallback(
+    (glossary: Record<string, string> | string, level: string) => {
+    const glossaryJson = typeof glossary === "string" ? glossary : JSON.stringify(glossary);
     webViewRef.current?.injectJavaScript(`
         (function() {
           try {
@@ -734,7 +736,9 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
         })();
         true;
       `);
-  }, []);
+    },
+    [],
+  );
 
   const removeWordLens = useCallback(() => {
     webViewRef.current?.injectJavaScript(`

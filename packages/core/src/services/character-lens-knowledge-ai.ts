@@ -332,6 +332,17 @@ function normalizeBatch(
   const rawPersonaIds = new Map<string, string>();
   const rawPersonaRecords = arrayValue(raw.personas).map(recordValue);
 
+  const directNameAnchor = (displayName: string): CharacterAnchor | null =>
+    resolveQuoteAnchor(
+      input.chapterText,
+      blocks,
+      displayName,
+      0,
+      input.bookVersion,
+      input.sectionIndex,
+      quoteScope,
+    );
+
   const firstMentionAnchor = (displayName: string): CharacterAnchor | null => {
     for (const mention of arrayValue(raw.mentions).map(recordValue)) {
       const text = stringValue(mention.text);
@@ -372,7 +383,9 @@ function normalizeBatch(
         input.bookVersion,
         input.sectionIndex,
         quoteScope,
-      ) ?? firstMentionAnchor(displayName);
+      ) ??
+      firstMentionAnchor(displayName) ??
+      directNameAnchor(displayName);
     if (!anchor) continue;
     const id = createCharacterEntityId(
       "persona",
@@ -432,13 +445,49 @@ function normalizeBatch(
     });
   }
 
+  const resolutions: CharacterResolution[] = [];
+  if (arrayValue(raw.mentions).length === 0) {
+    for (const persona of rawPersonaMap.values()) {
+      const anchor = directNameAnchor(persona.displayName);
+      if (!anchor) continue;
+      const mentionId = createCharacterEntityId(
+        "mention",
+        input.bookVersion,
+        `${input.sectionIndex}`,
+        `${anchor.startOffset}`,
+        `${anchor.endOffset}`,
+        persona.displayName,
+      );
+      const resolutionId = createCharacterEntityId("resolution", input.bookVersion, mentionId);
+      mentions.push({
+        id: mentionId,
+        text: persona.displayName,
+        anchor,
+        resolutionId,
+        updatedAt: now,
+        origin: "auto",
+      });
+      resolutions.push({
+        id: resolutionId,
+        mentionId,
+        status: "confirmed",
+        personaId: persona.id,
+        candidates: [],
+        basis: "按人物姓名在正文中的直接出现定位",
+        unlockedAt: anchorUnlock(anchor),
+        updatedAt: now,
+        origin: "auto",
+      });
+    }
+  }
+
   const mentionByRawId = new Map<string, CharacterMention>();
   for (const [rawId, mentionId] of rawMentionToId) {
     const mention = mentions.find((item) => item.id === mentionId);
     if (mention) mentionByRawId.set(rawId, mention);
   }
 
-  const resolutions: CharacterResolution[] = [];
+  const resolutionIdSet = new Set(resolutions.map((resolution) => resolution.id));
   for (const rawResolution of arrayValue(raw.resolutions).map(recordValue)) {
     const mention =
       mentionByRawId.get(stringValue(rawResolution.mentionId)) ??
@@ -466,8 +515,11 @@ function normalizeBatch(
         personaId: candidateId,
         unlockedAt: unlockAnchor ? anchorUnlock(unlockAnchor) : anchorUnlock(mention.anchor),
       }));
+    const resolutionId = createCharacterEntityId("resolution", input.bookVersion, mention.id);
+    if (resolutionIdSet.has(resolutionId)) continue;
+    resolutionIdSet.add(resolutionId);
     resolutions.push({
-      id: createCharacterEntityId("resolution", input.bookVersion, mention.id),
+      id: resolutionId,
       mentionId: mention.id,
       status: status === "confirmed" && !personaId ? "unknown" : status,
       personaId,
@@ -631,6 +683,37 @@ function normalizeBatch(
   };
 }
 
+function normalizeCharacterResponse(value: unknown): Record<string, unknown> {
+  const raw = recordValue(value);
+  if (
+    Array.isArray(value) ||
+    Array.isArray(raw.characters) ||
+    Array.isArray(raw.people) ||
+    Array.isArray(raw["人物"])
+  ) {
+    const items = Array.isArray(value)
+      ? value
+      : (raw.characters ?? raw.people ?? raw["人物"] ?? []);
+    return {
+      ...raw,
+      personas: arrayValue(items).map((item) => {
+        const character = recordValue(item);
+        const name = stringValue(
+          character.displayName ?? character.name ?? character.title ?? character["姓名"] ?? character["名字"],
+        );
+        return {
+          ...character,
+          displayName: name,
+          firstQuote: stringValue(
+            character.firstQuote ?? character.quote ?? character.evidence ?? name,
+          ),
+        };
+      }),
+    };
+  }
+  return raw;
+}
+
 export async function analyzeCharacterKnowledgeWithAI(
   input: AnalyzeCharacterKnowledgeInput,
 ): Promise<CharacterAnalysisBatch> {
@@ -738,10 +821,19 @@ export async function analyzeCharacterKnowledgeWithAI(
         `AI 未返回人物透镜结构化结果（第 ${chunkIndex + 1}/${chunks.length} 段${finishReason ? `，结束原因 ${finishReason}` : ""}）`,
       );
     }
-    const raw = recordValue(extractJson(responseContent));
+    const raw = normalizeCharacterResponse(extractJson(responseContent));
     const batch = normalizeBatch(raw, input, blocks, now, activeKnownPersonas, {
       startOffset: chunk.startOffset,
       endOffset: chunk.endOffset,
+    });
+    console.log("[CharacterLens] Chunk result", {
+      sectionIndex: input.sectionIndex,
+      chunkIndex,
+      chunkCount: chunks.length,
+      responseKeys: Object.keys(raw),
+      personas: batch.personas.length,
+      mentions: batch.mentions.length,
+      resolutions: batch.resolutions.length,
     });
 
     const existingPersonaIds = new Set(aggregate.personas.map((persona) => persona.id));

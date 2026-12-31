@@ -32,6 +32,7 @@ import { useLibraryStore } from "@/stores";
 import { useChatStore } from "@/stores/chat-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import { getPlatformService } from "@readany/core/services";
+import { readingContextService } from "@readany/core/ai/reading-context-service";
 import type { AttachedQuote } from "@readany/core/types";
 import type { CitationPart, MessageV2 } from "@readany/core/types/message";
 import {
@@ -77,7 +78,7 @@ const THINK_DARK_PNG = require("../../assets/think-dark.png");
 type Props = NativeStackScreenProps<RootStackParamList, "BookChat">;
 
 export function BookChatScreen({ route, navigation }: Props) {
-  const { bookId, selectedText, chapterTitle } = route.params;
+  const { bookId, selectedText, chapterTitle, readingContext } = route.params;
   const { t } = useTranslation();
   const colors = useColors();
   const { isDark } = useTheme();
@@ -94,6 +95,12 @@ export function BookChatScreen({ route, navigation }: Props) {
 
   const { books } = useLibraryStore();
   const book = useMemo(() => books.find((b) => b.id === bookId), [books, bookId]);
+
+  useEffect(() => {
+    if (readingContext?.bookId === bookId) {
+      readingContextService.restoreContext(readingContext);
+    }
+  }, [bookId, readingContext]);
 
   // Initial quote from reader selection. Seed once per distinct selection so
   // removing the last attached quote does not re-add it on the next effect run.
@@ -134,6 +141,24 @@ export function BookChatScreen({ route, navigation }: Props) {
   const hasSelectedQuote = Boolean(
     selectedQuoteText && quotes.some((quote) => quote.text === selectedQuoteText),
   );
+
+  const semanticContext = useMemo(() => {
+    const context = readingContext ?? readingContextService.getContext();
+    if (!context || context.bookId !== bookId) return null;
+    const operationType =
+      context.operationType === "selecting" || context.operationType === "highlighting"
+        ? "highlighting"
+        : context.operationType === "navigating"
+          ? "navigating"
+          : "reading";
+    return {
+      currentChapter: context.currentChapter.title || chapterTitle || "",
+      currentPosition: context.currentPosition.cfi || "",
+      surroundingText: context.surroundingText || "",
+      recentHighlights: context.recentHighlights.map((highlight) => highlight.text),
+      operationType,
+    } as const;
+  }, [bookId, chapterTitle, readingContext]);
 
   const threads = useChatStore((s) => s.threads);
   const loadThreads = useChatStore((s) => s.loadThreads);
@@ -251,7 +276,7 @@ export function BookChatScreen({ route, navigation }: Props) {
 
   // Streaming chat
   const { isStreaming, currentMessage, currentStep, error, sendMessage, stopStream } =
-    useStreamingChat({ book, bookId });
+    useStreamingChat({ book, bookId, semanticContext });
 
   const messagesV2: MessageV2[] = useMemo(() => {
     if (!activeThread) return [];

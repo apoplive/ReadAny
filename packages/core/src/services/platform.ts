@@ -83,6 +83,11 @@ export interface IPlatformService {
   writeFile(path: string, data: Uint8Array): Promise<void>;
   writeTextFile(path: string, content: string): Promise<void>;
   readTextFile(path: string): Promise<string>;
+  readTextFileChunks?(
+    path: string,
+    chunkSize: number,
+    onChunk: (chunk: string) => void,
+  ): Promise<void>;
   mkdir(path: string): Promise<void>;
   exists(path: string): Promise<boolean>;
   deleteFile(path: string): Promise<void>;

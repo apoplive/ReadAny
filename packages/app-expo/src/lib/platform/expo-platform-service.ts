@@ -95,6 +95,28 @@ export class ExpoPlatformService implements IPlatformService {
     return file.text();
   }
 
+  async readTextFileChunks(
+    path: string,
+    chunkSize: number,
+    onChunk: (chunk: string) => void,
+  ): Promise<void> {
+    const file = new File(path);
+    const handle = file.open();
+    const decoder = new TextDecoder("utf-8");
+    try {
+      while (true) {
+        const bytes = handle.readBytes(chunkSize);
+        if (!bytes.length) break;
+        const text = decoder.decode(bytes, { stream: true });
+        if (text) onChunk(text);
+      }
+      const tail = decoder.decode();
+      if (tail) onChunk(tail);
+    } finally {
+      handle.close();
+    }
+  }
+
   async mkdir(path: string): Promise<void> {
     const dir = new Directory(path);
     if (!dir.exists) {

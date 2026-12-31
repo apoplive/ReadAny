@@ -5,6 +5,7 @@ import type { ISyncBackend } from "../sync/sync-backend";
 import {
   installDictionaryFiles,
   lookupDictionary,
+  serializeWordLensGlossary,
   syncDictionaryPacks,
 } from "./dictionary-service";
 import { type IPlatformService, setPlatformService } from "./platform";
@@ -59,6 +60,65 @@ describe("dictionary sync", () => {
     expect(get).not.toHaveBeenCalled();
   });
 
+  it("streams oversized dictionary packs to disk on mobile when supported", async () => {
+    const files = new Map<string, string>();
+    setPlatformService({
+      platformType: "mobile",
+      isMobile: true,
+      isDesktop: false,
+      getDataDir: async () => "/data/readany",
+      joinPath: async (...parts: string[]) => parts.join("/"),
+      mkdir: async () => {},
+      readTextFileChunks: async (
+        path: string,
+        _chunkSize: number,
+        onChunk: (chunk: string) => void,
+      ) => {
+        const content = files.get(path) ?? "";
+        onChunk(content.slice(0, 20));
+        onChunk(content.slice(20));
+      },
+      deleteFile: async (path: string) => {
+        files.delete(path);
+      },
+      kvGetItem: async () => null,
+      kvSetItem: async () => {},
+    } as unknown as IPlatformService);
+    const pack = {
+      id: "dict-huge",
+      name: "Huge",
+      format: "json",
+      entryCount: 1,
+      importedAt: 1,
+      entries: [{ word: "测试", definition: "测试释义" }],
+    };
+    const getFileToPath = vi.fn(async (_remote: string, local: string) => {
+      files.set(local, JSON.stringify(pack));
+    });
+    const backend = {
+      type: "webdav",
+      listDir: async () => [
+        {
+          name: "dict-huge.json",
+          path: "/readany/sync/dictionaries/dict-huge.json",
+          size: 147 * 1024 * 1024,
+          lastModified: 0,
+          isDirectory: false,
+        },
+      ],
+      getFileToPath,
+    } as unknown as ISyncBackend;
+    useDictionaryStore.setState({ dictionaries: [] });
+
+    const result = await syncDictionaryPacks(backend);
+
+    expect(result.downloaded).toBe(1);
+    expect(getFileToPath).toHaveBeenCalledWith(
+      "/readany/sync/dictionaries/dict-huge.json",
+      "/data/readany/dictionaries/dict-huge.json",
+    );
+  });
+
   it("loads and looks up a dictionary with more entries than the argument limit", async () => {
     const files = new Map<string, string>();
     setPlatformService({
@@ -90,6 +150,18 @@ describe("dictionary sync", () => {
     await expect(lookupDictionary("word199999")).resolves.toMatchObject({
       matchedWord: "word199999",
       entries: [{ definition: "definition 199999" }],
+    });
+  });
+
+  it("serializes large word lens glossaries without spreading them into an object", () => {
+    const glossary = new Map<string, string>([
+      ['a"b', "line\\nbreak"],
+      ["测试", "释义"],
+    ]);
+
+    expect(JSON.parse(serializeWordLensGlossary(glossary))).toEqual({
+      'a"b': "line\\nbreak",
+      测试: "释义",
     });
   });
 });

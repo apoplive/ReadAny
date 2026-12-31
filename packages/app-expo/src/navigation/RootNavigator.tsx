@@ -1,4 +1,5 @@
 import { OnboardingNavigator } from "@/components/onboarding/OnboardingNavigator";
+import { GlobalFallbackExtractor } from "@/components/rag/GlobalFallbackExtractor";
 import { MissingBookPrompt } from "@/components/shared/MissingBookPrompt";
 import BadgesScreen from "@/screens/BadgesScreen";
 import { BookChatScreen } from "@/screens/BookChatScreen";
@@ -31,6 +32,7 @@ import { useSettingsStore } from "@/stores";
  */
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import type { WebDavImportSource } from "@readany/core";
+import type { ReadingContext } from "@readany/core/types";
 import { TabNavigator } from "./TabNavigator";
 
 export type RootStackParamList = {
@@ -38,7 +40,12 @@ export type RootStackParamList = {
   Tabs: undefined;
   Reader: { bookId: string; cfi?: string; highlight?: boolean; openTTS?: boolean };
   BookDetails: { bookId: string };
-  BookChat: { bookId: string; selectedText?: string; chapterTitle?: string };
+  BookChat: {
+    bookId: string;
+    selectedText?: string;
+    chapterTitle?: string;
+    readingContext?: ReadingContext;
+  };
   Stats: undefined;
   Badges: undefined;
   Skills: undefined;
@@ -168,6 +175,7 @@ export function RootNavigator() {
           </>
         )}
       </Stack.Navigator>
+      <GlobalFallbackExtractor />
       <MissingBookPrompt />
     </>
   );

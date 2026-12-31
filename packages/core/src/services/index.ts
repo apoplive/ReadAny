@@ -35,6 +35,7 @@ export {
   lookupDictionary,
   removeInstalledDictionary,
   scanWordLensText,
+  serializeWordLensGlossary,
   syncDictionaryPacks,
 } from "./dictionary-service";
 export {

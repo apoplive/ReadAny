@@ -67,6 +67,7 @@ export {
   lookupDictionary,
   removeInstalledDictionary,
   scanWordLensText,
+  serializeWordLensGlossary,
 } from "./services";
 
 // i18n

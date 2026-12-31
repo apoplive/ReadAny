@@ -150,9 +150,8 @@ async function readPackEntries(id: string): Promise<DictionaryEntry[]> {
   const platform = getPlatformService();
   const dir = await getDictionaryDir();
   const path = await platform.joinPath(dir, `${id}.json`);
-  const text = await platform.readTextFile(path);
-  const parsed = JSON.parse(text) as DictionaryPack;
-  const entries = Array.isArray(parsed.entries) ? parsed.entries : [];
+  const parsed = await readDictionaryPackFile(path, id);
+  const entries = parsed.entries;
   packCache.set(id, entries);
   return entries;
 }
@@ -320,8 +319,8 @@ function isRemoteDictionaryPack(file: RemoteFile): boolean {
   );
 }
 
-function parseSyncedDictionaryPack(bytes: Uint8Array, expectedId: string): DictionaryPack {
-  const parsed = JSON.parse(new TextDecoder().decode(bytes)) as Partial<DictionaryPack>;
+function parseSyncedDictionaryPackText(text: string, expectedId: string): DictionaryPack {
+  const parsed = JSON.parse(text) as Partial<DictionaryPack>;
   if (
     parsed.id !== expectedId ||
     typeof parsed.name !== "string" ||
@@ -330,6 +329,116 @@ function parseSyncedDictionaryPack(bytes: Uint8Array, expectedId: string): Dicti
     throw new Error("同步词典包格式无效");
   }
   return parsed as DictionaryPack;
+}
+
+class StreamingDictionaryPackParser {
+  private prefix = "";
+  private header: Partial<DictionaryPack> = {};
+  private entries: DictionaryEntry[] = [];
+  private inEntries = false;
+  private done = false;
+  private currentEntry = "";
+  private depth = 0;
+  private inString = false;
+  private escaped = false;
+  private tail = "";
+
+  feed(chunk: string): void {
+    if (this.done) {
+      if (this.tail.length < 4096) this.tail += chunk;
+      return;
+    }
+    if (!this.inEntries) {
+      this.prefix += chunk;
+      const match = /"entries"\s*:\s*\[/.exec(this.prefix);
+      if (!match) return;
+      const beforeEntries = this.prefix.slice(0, match.index).trim().replace(/,\s*$/, "");
+      try {
+        this.header = JSON.parse(`${beforeEntries}}`) as Partial<DictionaryPack>;
+      } catch {
+        throw new Error("同步词典包头部格式无效");
+      }
+      const rest = this.prefix.slice(match.index + match[0].length);
+      this.prefix = "";
+      this.inEntries = true;
+      this.consumeEntries(rest);
+      return;
+    }
+    this.consumeEntries(chunk);
+  }
+
+  private consumeEntries(text: string): void {
+    for (let index = 0; index < text.length; index++) {
+      const char = text[index];
+      if (this.done) {
+        this.tail += text.slice(index);
+        return;
+      }
+      if (this.depth === 0) {
+        if (char === "]") {
+          this.done = true;
+        } else if (char === "{") {
+          this.currentEntry = char;
+          this.depth = 1;
+          this.inString = false;
+          this.escaped = false;
+        }
+        continue;
+      }
+
+      this.currentEntry += char;
+      if (this.inString) {
+        if (this.escaped) {
+          this.escaped = false;
+        } else if (char === "\\") {
+          this.escaped = true;
+        } else if (char === '"') {
+          this.inString = false;
+        }
+      } else if (char === '"') {
+        this.inString = true;
+      } else if (char === "{" || char === "[") {
+        this.depth++;
+      } else if (char === "}" || char === "]") {
+        this.depth--;
+        if (this.depth === 0) {
+          this.entries.push(JSON.parse(this.currentEntry) as DictionaryEntry);
+          this.currentEntry = "";
+        }
+      }
+    }
+  }
+
+  finish(expectedId: string): DictionaryPack {
+    if (!this.inEntries || !this.done || this.depth !== 0) {
+      throw new Error("同步词典包条目数组不完整");
+    }
+    const tailId = /"id"\s*:\s*"([^"]+)"/.exec(this.tail)?.[1];
+    if (tailId && tailId !== expectedId) {
+      throw new Error("同步词典包格式无效");
+    }
+    if (typeof this.header.name !== "string") {
+      throw new Error("同步词典包格式无效");
+    }
+    const importedAt = /"importedAt"\s*:\s*(\d+)/.exec(this.tail)?.[1];
+    return {
+      ...(this.header as Omit<DictionaryPack, "id" | "importedAt" | "entries" | "name">),
+      id: expectedId,
+      name: this.header.name,
+      entries: this.entries,
+      importedAt: importedAt ? Number(importedAt) : Date.now(),
+    } as DictionaryPack;
+  }
+}
+
+async function readDictionaryPackFile(path: string, expectedId: string): Promise<DictionaryPack> {
+  const platform = getPlatformService();
+  if (platform.readTextFileChunks) {
+    const parser = new StreamingDictionaryPackParser();
+    await platform.readTextFileChunks(path, 256 * 1024, (chunk) => parser.feed(chunk));
+    return parser.finish(expectedId);
+  }
+  return parseSyncedDictionaryPackText(await platform.readTextFile(path), expectedId);
 }
 
 export async function syncDictionaryPacks(
@@ -397,7 +506,9 @@ export async function syncDictionaryPacks(
     if (!id || useDictionaryStore.getState().dictionaries.some((item) => item.id === id)) {
       continue;
     }
-    if (platform.isMobile && file.size > MAX_MOBILE_DICTIONARY_PACK_BYTES) {
+    const oversizedMobilePack =
+      platform.isMobile && file.size > MAX_MOBILE_DICTIONARY_PACK_BYTES;
+    if (oversizedMobilePack && !backend.getFileToPath) {
       failed++;
       if (ignoredOversized.get(id) !== file.size) {
         ignoredOversized.set(id, file.size);
@@ -410,10 +521,22 @@ export async function syncDictionaryPacks(
     }
     if (ignoredOversized.delete(id)) ignoredStateChanged = true;
     try {
-      const bytes = await backend.get(`${REMOTE_DICTIONARY_DIR}/${file.name}`);
-      const pack = parseSyncedDictionaryPack(bytes, id);
       const localPath = await platform.joinPath(directory, `${id}.json`);
-      await platform.writeFile(localPath, bytes);
+      const remotePath = `${REMOTE_DICTIONARY_DIR}/${file.name}`;
+      let pack: DictionaryPack;
+      if (oversizedMobilePack) {
+        await backend.getFileToPath!(remotePath, localPath);
+        try {
+          pack = await readDictionaryPackFile(localPath, id);
+        } catch (error) {
+          await platform.deleteFile(localPath).catch(() => undefined);
+          throw error;
+        }
+      } else {
+        const bytes = await backend.get(remotePath);
+        pack = parseSyncedDictionaryPackText(new TextDecoder().decode(bytes), id);
+        await platform.writeFile(localPath, bytes);
+      }
       packCache.set(id, pack.entries);
       const { entries: _entries, ...meta } = pack;
       useDictionaryStore.getState().addDictionary(meta);
@@ -555,7 +678,7 @@ export function filterWordLensGlossary(
 ): Map<string, string> {
   const filtered = new Map<string, string>();
   const minLatinLength = getWordLensMinLength(level);
-  const minCjkLength = Math.max(2, Math.min(6, Math.floor(minLatinLength / 2) + 1));
+  const minCjkLength = getWordLensMinCjkLength(level);
   for (const [word, gloss] of glossary) {
     if (/^[a-z][a-z' -]*$/u.test(word)) {
       const parts = word.split(/\s+/);
@@ -570,6 +693,14 @@ export function filterWordLensGlossary(
   return filtered;
 }
 
+export function serializeWordLensGlossary(glossary: Map<string, string>): string {
+  const parts: string[] = [];
+  for (const [word, gloss] of glossary) {
+    parts.push(`${JSON.stringify(word)}:${JSON.stringify(gloss)}`);
+  }
+  return `{${parts.join(",")}}`;
+}
+
 export function getWordLensMinLength(level: WordLensLevel): number {
   const thresholds: Record<WordLensLevel, number> = {
     A1: 4,
@@ -578,6 +709,18 @@ export function getWordLensMinLength(level: WordLensLevel): number {
     B2: 7,
     C1: 9,
     C2: 11,
+  };
+  return thresholds[level];
+}
+
+export function getWordLensMinCjkLength(level: WordLensLevel): number {
+  const thresholds: Record<WordLensLevel, number> = {
+    A1: 2,
+    A2: 2,
+    B1: 3,
+    B2: 3,
+    C1: 4,
+    C2: 4,
   };
   return thresholds[level];
 }
@@ -672,7 +815,7 @@ export function scanWordLensText(
   if (!text || !glossary.size || maxTokens <= 0) return [];
   const tokens: WordLensToken[] = [];
   const minLatinLength = getWordLensMinLength(level);
-  const minCjkLength = Math.max(2, Math.min(6, Math.floor(getWordLensMinLength(level) / 2) + 1));
+  const minCjkLength = getWordLensMinCjkLength(level);
   const occupied = new Uint8Array(text.length);
 
   const latin = /[A-Za-z][A-Za-z'’-]*/g;

@@ -116,3 +116,47 @@ describe("splitCharacterKnowledgeChunks", () => {
     expect(firstPayload.knownClaims.length).toBeLessThanOrEqual(100);
   });
 });
+
+describe("character response compatibility", () => {
+  it("accepts a top-level persona array and synthesizes a trackable mention", async () => {
+    invokeMock.mockResolvedValue({
+      content: JSON.stringify([{ name: "伊凡", identity: "庶务官" }]),
+    });
+
+    const batch = await analyzeCharacterKnowledgeWithAI({
+      aiConfig: {} as unknown as AIConfig,
+      bookId: "book",
+      bookVersion: "version-1",
+      sectionIndex: 0,
+      chapterTitle: "小职员之死",
+      chapterText: "庶务官伊凡坐在剧院里。",
+    });
+
+    expect(batch.personas).toHaveLength(1);
+    expect(batch.mentions).toHaveLength(1);
+    expect(batch.mentions[0]).toMatchObject({ text: "伊凡" });
+    expect(batch.resolutions[0]).toMatchObject({
+      mentionId: batch.mentions[0].id,
+      personaId: batch.personas[0].id,
+      status: "confirmed",
+    });
+  });
+
+  it("accepts the alternate characters response key", async () => {
+    invokeMock.mockResolvedValue({
+      content: JSON.stringify({ characters: [{ name: "切尔维亚科夫", identity: "小职员" }] }),
+    });
+
+    const batch = await analyzeCharacterKnowledgeWithAI({
+      aiConfig: {} as unknown as AIConfig,
+      bookId: "book",
+      bookVersion: "version-1",
+      sectionIndex: 0,
+      chapterTitle: "小职员之死",
+      chapterText: "切尔维亚科夫打了个喷嚏。",
+    });
+
+    expect(batch.personas[0]?.displayName).toBe("切尔维亚科夫");
+    expect(batch.mentions[0]?.text).toBe("切尔维亚科夫");
+  });
+});

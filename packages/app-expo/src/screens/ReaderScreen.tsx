@@ -58,6 +58,7 @@ import {
   getWordLensGlossary,
   lookupDictionary,
   saveCharacterLensChapterNote,
+  serializeWordLensGlossary,
   saveWordLensNote,
 } from "@readany/core/services";
 import {
@@ -357,7 +358,7 @@ export function ReaderScreen({ route, navigation }: Props) {
       bookVersion: characterBookVersion,
       sectionIndex: currentSectionIndex,
       textOffset: currentTextOffset,
-      chapterCompleted: currentChapterCompleted,
+      chapterCompleted: currentChapterCompleted || currentTextOffset == null,
     }),
     [characterBookVersion, currentChapterCompleted, currentSectionIndex, currentTextOffset],
   );
@@ -377,31 +378,35 @@ export function ReaderScreen({ route, navigation }: Props) {
     currentChapter,
     bookId,
   ]);
+  const characterCardPosition = useMemo(
+    () => ({ ...characterReadingPosition, textOffset: undefined, chapterCompleted: true }),
+    [characterReadingPosition],
+  );
   const selectedCharacterSummary = useMemo(() => {
     if (!characterKnowledge) return undefined;
     return (
-      getCharacterLensCardSummary(characterKnowledge, characterReadingPosition, {
+      getCharacterLensCardSummary(characterKnowledge, characterCardPosition, {
         mentionId: selectedCharacterMentionId ?? undefined,
         personaId: selectedCharacterPersonaId ?? undefined,
       }) ?? undefined
     );
   }, [
     characterKnowledge,
-    characterReadingPosition,
+    characterCardPosition,
     selectedCharacterMentionId,
     selectedCharacterPersonaId,
   ]);
   const selectedCharacterDetails = useMemo<CharacterLensCardDetails | undefined>(() => {
     if (!characterKnowledge) return undefined;
     return (
-      getCharacterLensCardDetails(characterKnowledge, characterReadingPosition, {
+      getCharacterLensCardDetails(characterKnowledge, characterCardPosition, {
         mentionId: selectedCharacterMentionId ?? undefined,
         personaId: selectedCharacterPersonaId ?? undefined,
       }) ?? undefined
     );
   }, [
     characterKnowledge,
-    characterReadingPosition,
+    characterCardPosition,
     selectedCharacterMentionId,
     selectedCharacterPersonaId,
   ]);
@@ -458,6 +463,7 @@ export function ReaderScreen({ route, navigation }: Props) {
   const lastCfiRef = useRef<string>("");
   const progressRef = useRef(0);
   const locationHistoryRef = useRef<string[]>([]);
+  const preserveReadingContextRef = useRef(false);
   const lastNavigatedCfiRef = useRef<string | undefined>(undefined);
   const fileServerRef = useRef<string | null>(null);
   const sessionProgressRef = useRef<{
@@ -792,6 +798,10 @@ export function ReaderScreen({ route, navigation }: Props) {
         section: detail.section,
         fraction: detail.fraction,
         cfi: detail.cfi,
+        textOffset: detail.textOffset,
+        chapterCompleted: detail.page
+          ? detail.page.total > 0 && detail.page.current >= detail.page.total
+          : false,
         routeCfi: cfi,
         lastNavigated: lastNavigatedCfiRef.current,
       });
@@ -1062,7 +1072,7 @@ export function ReaderScreen({ route, navigation }: Props) {
       .then((glossary) => {
         if (cancelled) return;
         bridge.setWordLensGlossary(
-          Object.fromEntries(filterWordLensGlossary(glossary, wordLensLevel)),
+          serializeWordLensGlossary(filterWordLensGlossary(glossary, wordLensLevel)),
           wordLensLevel,
         );
       })
@@ -1084,19 +1094,31 @@ export function ReaderScreen({ route, navigation }: Props) {
 
   useEffect(() => {
     if (!webViewReady) return;
-    if (characterProfiles.length === 0) {
+    const knowledge = useCharacterLensStore.getState().books[bookId]?.knowledge;
+    const hasKnowledge = knowledge?.bookVersion === characterBookVersion;
+    if (!hasKnowledge && characterProfiles.length === 0) {
       bridge.removeCharacterLens();
       return;
     }
-    const knowledge = useCharacterLensStore.getState().books[bookId]?.knowledge;
-    const hasKnowledge = knowledge?.bookVersion === characterBookVersion;
+    const injectionPosition = hasKnowledge
+      ? { ...characterReadingPosition, textOffset: undefined, chapterCompleted: true }
+      : characterReadingPosition;
+    const injectionProfiles = hasKnowledge
+      ? useCharacterLensStore
+          .getState()
+          .getVisibleProfiles(
+            bookId,
+            injectionPosition,
+            (sectionIndex) => (sectionIndex === currentSectionIndex ? currentChapter : `第 ${sectionIndex + 1} 章`),
+          )
+      : characterProfiles;
     const profilesById = new Map(
-      characterProfiles.flatMap((profile) =>
+      injectionProfiles.flatMap((profile) =>
         profile.personaId ? [[profile.personaId, profile] as const] : [],
       ),
     );
     const mentions = hasKnowledge
-      ? getVisibleCharacterLensView(knowledge, characterReadingPosition).mentions.flatMap(
+      ? getVisibleCharacterLensView(knowledge, injectionPosition).mentions.flatMap(
           (mention) => {
             const personaId = mention.resolution.personaId;
             const profile = personaId ? profilesById.get(personaId) : undefined;
@@ -1117,7 +1139,7 @@ export function ReaderScreen({ route, navigation }: Props) {
         )
       : undefined;
     bridge.setCharacterLensProfiles(
-      characterProfiles.map((profile) => ({
+      injectionProfiles.map((profile) => ({
         personaId: profile.personaId,
         name: profile.name,
         aliases: getCharacterNameTerms(profile).filter(
@@ -1136,6 +1158,7 @@ export function ReaderScreen({ route, navigation }: Props) {
     characterBookVersion,
     characterReadingPosition,
     characterProfiles,
+    currentChapter,
     bridge.removeCharacterLens,
     bridge.setCharacterLensProfiles,
   ]);
@@ -1534,7 +1557,11 @@ export function ReaderScreen({ route, navigation }: Props) {
     loadAnnotations(bookId);
 
     return () => {
-      readingContextService.clearContext();
+      if (preserveReadingContextRef.current) {
+        preserveReadingContextRef.current = false;
+      } else {
+        readingContextService.clearContext();
+      }
     };
   }, [bookId]);
 
@@ -2081,11 +2108,37 @@ export function ReaderScreen({ route, navigation }: Props) {
           onAIChat={() => {
             const selectedText = selectionPopoverSelection.text;
             const chapter = currentChapter;
+            const baseContext = readingContextService.getContext();
+            const context =
+              baseContext?.bookId === bookId
+                ? {
+                    ...baseContext,
+                    surroundingText:
+                      selectionPopoverSelection.surroundingText ||
+                      baseContext.surroundingText ||
+                      selectedText,
+                    currentChapter: {
+                      ...baseContext.currentChapter,
+                      index: currentSectionIndex,
+                      title: chapter,
+                    },
+                    selection: {
+                      text: selectedText,
+                      cfi: selectionPopoverSelection.cfi || "",
+                      chapterIndex: currentSectionIndex,
+                      chapterTitle: chapter,
+                    },
+                    operationType: "selecting" as const,
+                    timestamp: Date.now(),
+                  }
+                : undefined;
+            preserveReadingContextRef.current = true;
             setSelection(null);
             navigation.navigate("BookChat", {
               bookId,
               selectedText,
               chapterTitle: chapter,
+              readingContext: context,
             });
           }}
           onNote={(text, cfi) => {
@@ -2294,7 +2347,14 @@ export function ReaderScreen({ route, navigation }: Props) {
           </TouchableOpacity>
           <TouchableOpacity
             style={s.floatingToolBtn}
-            onPress={() => navigation.navigate("BookChat", { bookId })}
+            onPress={() => {
+              const context = readingContextService.getContext();
+              preserveReadingContextRef.current = true;
+              navigation.navigate("BookChat", {
+                bookId,
+                readingContext: context?.bookId === bookId ? context : undefined,
+              });
+            }}
           >
             <BotIcon size={20} color="#fff" />
           </TouchableOpacity>

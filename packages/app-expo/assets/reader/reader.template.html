@@ -3074,6 +3074,7 @@ html, body {
       postToRN('selection', {
         text,
         cfi,
+        surroundingText: getSelectionSurroundingText(doc, range),
         position: {
           x: iframeRect.left + rect.left + rect.width / 2,
           y: iframeRect.top + firstRect.top - 4,
@@ -3081,6 +3082,42 @@ html, body {
           selectionBottom: iframeRect.top + lastRect.bottom,
         },
       });
+    }
+
+    function getSelectionSurroundingText(doc, range) {
+      try {
+        let node = range.commonAncestorContainer;
+        if (node && node.nodeType !== 1) node = node.parentElement;
+        let block = node && node.closest
+          ? node.closest('p, li, blockquote, h1, h2, h3, h4, h5, h6, pre, td, th')
+          : null;
+        if (!block) block = doc.body;
+        if (!block) return '';
+
+        const normalize = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+        const partsBefore = [];
+        const partsAfter = [];
+        let beforeLength = 0;
+        let afterLength = 0;
+
+        for (let sibling = block.previousElementSibling; sibling && beforeLength < 700; sibling = sibling.previousElementSibling) {
+          const value = normalize(sibling.textContent);
+          if (!value) continue;
+          partsBefore.unshift(value);
+          beforeLength += value.length;
+        }
+        for (let sibling = block.nextElementSibling; sibling && afterLength < 700; sibling = sibling.nextElementSibling) {
+          const value = normalize(sibling.textContent);
+          if (!value) continue;
+          partsAfter.push(value);
+          afterLength += value.length;
+        }
+
+        const selectedBlock = normalize(block.textContent);
+        return [...partsBefore, selectedBlock, ...partsAfter].filter(Boolean).join('\n').slice(0, 2000);
+      } catch {
+        return '';
+      }
     }
 
     function armSelectionTapGuardForDocument(doc) {
@@ -5296,6 +5333,11 @@ html, body {
       return thresholds[level] || 6;
     }
 
+    function wordLensMinCjk(level) {
+      var thresholds = { A1: 2, A2: 2, B1: 3, B2: 3, C1: 4, C2: 4 };
+      return thresholds[level] || 3;
+    }
+
     function wordLensCandidates(word) {
       var lower = String(word || '').toLowerCase().replace(/[’‘]/g, "'");
       var result = [lower];
@@ -5325,7 +5367,7 @@ html, body {
       var tokens = [];
       var occupied = {};
       var minLatin = wordLensMinLatin(_wordLensLevel);
-      var minCjk = Math.max(2, Math.min(6, Math.floor(minLatin / 2) + 1));
+      var minCjk = wordLensMinCjk(_wordLensLevel);
       var regex = /[A-Za-z][A-Za-z'’-]*/g;
       var words = [];
       var match;
@@ -5525,7 +5567,7 @@ html, body {
       if (!doc || doc.getElementById(CHARACTER_LENS_STYLE_ID)) return;
       var style = doc.createElement('style');
       style.id = CHARACTER_LENS_STYLE_ID;
-      style.textContent = '.' + CHARACTER_LENS_CLASS + ' { cursor: help; text-decoration-line: underline; text-decoration-style: wavy; text-decoration-thickness: 1px; text-decoration-color: color-mix(in srgb, var(--primary, #3b82f6) 72%, transparent); text-underline-offset: 0.17em; background: color-mix(in srgb, var(--primary, #3b82f6) 7%, transparent); border-radius: 2px; }';
+      style.textContent = '.' + CHARACTER_LENS_CLASS + ' { cursor: help; text-decoration-line: underline !important; text-decoration-style: wavy !important; text-decoration-thickness: 1.5px !important; text-decoration-color: #2563eb !important; text-underline-offset: 0.17em !important; background-color: rgba(37, 99, 235, 0.12) !important; border-radius: 2px; }';
       (doc.head || doc.documentElement).appendChild(style);
     }
 
@@ -5637,32 +5679,82 @@ html, body {
       annotations.sort(function(a, b) { return Number(a.startOffset) - Number(b.startOffset); });
       var walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, null);
       var textNodes = [];
+      var flatText = '';
       var current;
-      var offset = 0;
       while ((current = walker.nextNode())) {
         var value = current.nodeValue || '';
-        var length = value.length;
         var parent = current.parentElement;
         var skip = !parent || (parent.closest && parent.closest('span.' + CHARACTER_LENS_CLASS + ', rt, rp, script, style, .readany-translation'));
-        if (length && !skip) textNodes.push({ node: current, start: offset, end: offset + length });
-        offset += length;
+        if (!value || skip) continue;
+        var start = flatText.length;
+        flatText += value;
+        textNodes.push({ node: current, start: start, end: flatText.length });
       }
-      var annotated = 0;
-      for (var n = 0; n < textNodes.length && annotated < 300; n++) {
-        var entry = textNodes[n];
-        var matches = annotations.filter(function(item) {
-          return Number(item.startOffset) >= entry.start && Number(item.endOffset) <= entry.end;
+      function findNearestOccurrence(text, from, expected) {
+        if (!text) return -1;
+        var first = flatText.indexOf(text, from);
+        if (first < 0) return -1;
+        var best = first;
+        var bestDistance = Math.abs(first - expected);
+        var next = first;
+        while ((next = flatText.indexOf(text, next + 1)) >= 0) {
+          var distance = Math.abs(next - expected);
+          if (distance < bestDistance) {
+            best = next;
+            bestDistance = distance;
+          }
+          if (next > expected && distance > bestDistance) break;
+        }
+        return best;
+      }
+      function findSpanIndex(offset) {
+        var low = 0;
+        var high = textNodes.length - 1;
+        while (low <= high) {
+          var mid = (low + high) >> 1;
+          var entry = textNodes[mid];
+          if (offset < entry.start) high = mid - 1;
+          else if (offset >= entry.end) low = mid + 1;
+          else return mid;
+        }
+        return -1;
+      }
+      var planned = [];
+      var searchFrom = 0;
+      for (var a = 0; a < annotations.length && planned.length < 300; a++) {
+        var annotation = annotations[a];
+        var text = String(annotation.text || '');
+        var expected = Math.max(0, Number(annotation.startOffset) || 0);
+        var position = findNearestOccurrence(text, searchFrom, expected);
+        if (position < 0) continue;
+        var spanIndex = findSpanIndex(position);
+        var end = position + text.length;
+        if (spanIndex < 0 || end > textNodes[spanIndex].end) continue;
+        var entry = textNodes[spanIndex];
+        planned.push({
+          spanIndex: spanIndex,
+          start: position - entry.start,
+          end: end - entry.start,
+          annotation: annotation,
         });
-        if (!matches.length) continue;
+        searchFrom = end;
+      }
+      var plannedBySpan = {};
+      for (var p = 0; p < planned.length; p++) {
+        var item = planned[p];
+        if (!plannedBySpan[item.spanIndex]) plannedBySpan[item.spanIndex] = [];
+        plannedBySpan[item.spanIndex].push(item);
+      }
+      var annotateSpan = function(spanIndex, items) {
+        var entry = textNodes[spanIndex];
         var source = entry.node.nodeValue || '';
         var fragment = doc.createDocumentFragment();
         var cursor = 0;
-        for (var m = 0; m < matches.length && annotated < 300; m++) {
-          var annotation = matches[m];
-          var start = Number(annotation.startOffset) - entry.start;
-          var end = Number(annotation.endOffset) - entry.start;
-          if (start < cursor || end > source.length) continue;
-          if (source.slice(start, end) !== (annotation.text || '')) continue;
+        for (var m = 0; m < items.length; m++) {
+          var annotation = items[m].annotation;
+          var start = items[m].start;
+          var end = items[m].end;
+          if (start < cursor || end > source.length || source.slice(start, end) !== (annotation.text || '')) continue;
           if (start > cursor) fragment.appendChild(doc.createTextNode(source.slice(cursor, start)));
           var marker = doc.createElement('span');
           marker.className = CHARACTER_LENS_CLASS;
@@ -5675,10 +5767,14 @@ html, body {
           marker.textContent = source.slice(start, end);
           fragment.appendChild(marker);
           cursor = end;
-          annotated++;
         }
         if (cursor < source.length) fragment.appendChild(doc.createTextNode(source.slice(cursor)));
         if (cursor > 0 && entry.node.parentNode) entry.node.parentNode.replaceChild(fragment, entry.node);
+      };
+      for (var spanKey in plannedBySpan) {
+        if (Object.prototype.hasOwnProperty.call(plannedBySpan, spanKey)) {
+          annotateSpan(Number(spanKey), plannedBySpan[spanKey]);
+        }
       }
     }
 

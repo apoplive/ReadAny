@@ -80,6 +80,13 @@ class ReadingContextService {
     return this.context;
   }
 
+  restoreContext(context: ReadingContext | null): void {
+    this.context = context ? { ...context } : null;
+    this.pendingSelection = undefined;
+    this.notify();
+    this.scheduleSnapshotWrite();
+  }
+
   async updateContext(partial: Partial<ReadingContext>): Promise<void> {
     if (!partial.bookId) {
       this.context = null;
