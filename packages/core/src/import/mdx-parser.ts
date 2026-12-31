@@ -5,6 +5,7 @@
  */
 
 import { inflate } from "pako";
+import { decodeTextWithFallback } from "../utils/text-decoding";
 
 export interface ParsedMdxEntry {
   word: string;
@@ -37,25 +38,8 @@ interface KeyItem {
   offset: number;
 }
 
-const decoderCache = new Map<string, TextDecoder>();
-
-function getDecoder(label: string): TextDecoder {
-  const normalized = label.toLowerCase();
-  const cached = decoderCache.get(normalized);
-  if (cached) return cached;
-  try {
-    const decoder = new TextDecoder(normalized);
-    decoderCache.set(normalized, decoder);
-    return decoder;
-  } catch {
-    const fallback = new TextDecoder("utf-8");
-    decoderCache.set(normalized, fallback);
-    return fallback;
-  }
-}
-
 function decodeBytes(bytes: Uint8Array, label: string): string {
-  let value = getDecoder(label).decode(bytes);
+  let value = decodeTextWithFallback(bytes, label);
   while (value.endsWith("\0")) value = value.slice(0, -1);
   return value;
 }

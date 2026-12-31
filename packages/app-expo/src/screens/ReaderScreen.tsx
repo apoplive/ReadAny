@@ -975,7 +975,17 @@ export function ReaderScreen({ route, navigation }: Props) {
     bridge.setCharacterLensProfiles(
       characterProfiles.map(({ name, aliases, identity }) => ({ name, aliases, identity })),
     );
-  }, [webViewReady, characterLensEnabled, characterProfiles, bridge.removeCharacterLens, bridge.setCharacterLensProfiles]);
+  }, [
+    webViewReady,
+    loading,
+    currentSectionIndex,
+    currentPage,
+    currentCfi,
+    characterLensEnabled,
+    characterProfiles,
+    bridge.removeCharacterLens,
+    bridge.setCharacterLensProfiles,
+  ]);
 
   useEffect(() => {
     if (!webViewReady || loading || !characterLensEnabled) return;
@@ -997,7 +1007,6 @@ export function ReaderScreen({ route, navigation }: Props) {
         const chapterText =
           paragraphText.length >= 40 ? paragraphText : (currentSection?.text || "").trim();
         if (chapterText.length < 40) {
-          store.markSectionScanned(bookId, sectionIndex);
           return;
         }
         const indexedSectionTexts = currentSection
@@ -1054,7 +1063,9 @@ export function ReaderScreen({ route, navigation }: Props) {
           );
           await loadAnnotations(bookId);
         }
-        store.markSectionScanned(bookId, sectionIndex);
+        if (detections.length > 0) {
+          store.markSectionScanned(bookId, sectionIndex);
+        }
       } catch (error) {
         console.warn("[ReaderScreen] Character Lens analysis failed:", error);
       } finally {

@@ -12,6 +12,7 @@ export interface SavedOpdsSource {
 }
 
 export interface OpdsSourceStoreState {
+  _hasHydrated: boolean;
   sources: SavedOpdsSource[];
   deletedSources: Record<string, number>;
   addSource: (source: Omit<SavedOpdsSource, "id" | "updatedAt"> & { id?: string }) => string;
@@ -33,6 +34,7 @@ function createId(): string {
 
 export const useOpdsSourceStore = create<OpdsSourceStoreState>()(
   withPersist<OpdsSourceStoreState>("opds-sources", (set) => ({
+    _hasHydrated: false,
     sources: [],
     deletedSources: {},
     addSource: (source) => {

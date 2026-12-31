@@ -33,15 +33,7 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Enable pnpm (macOS)
-        if: matrix.platform == 'macos-26-intel'
-        shell: bash
-        run: |
-          corepack enable
-          corepack prepare pnpm@9.15.0 --activate
-
       - uses: pnpm/action-setup@v6
-        if: matrix.platform != 'macos-26-intel'
 
       - name: Install dependencies
         run: pnpm install
@@ -149,7 +141,15 @@ jobs:
         with:
           node-version: "20"
 
+      - name: Enable pnpm (macOS)
+        if: matrix.platform == 'macos-26-intel'
+        shell: bash
+        run: |
+          corepack enable
+          corepack prepare pnpm@9.15.0 --activate
+
       - uses: pnpm/action-setup@v6
+        if: matrix.platform != 'macos-26-intel'
 
       - uses: dtolnay/rust-toolchain@stable
         with:

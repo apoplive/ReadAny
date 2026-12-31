@@ -14,6 +14,7 @@ export interface CharacterLensUpsert {
 }
 
 export interface CharacterLensStoreState {
+  scanCacheVersion: number;
   enabled: boolean;
   bookCharacterLensSettings: Record<string, boolean>;
   books: Record<string, CharacterLensBookState>;
@@ -31,10 +32,13 @@ function emptyBookState(): CharacterLensBookState {
   return { profiles: {}, scannedSections: {} };
 }
 
+const CHARACTER_LENS_SCAN_CACHE_VERSION = 2;
+
 export const useCharacterLensStore = create<CharacterLensStoreState>()(
   withPersist<CharacterLensStoreState>(
     "character-lens-store",
     (set, get) => ({
+      scanCacheVersion: CHARACTER_LENS_SCAN_CACHE_VERSION,
       enabled: false,
       bookCharacterLensSettings: {},
       books: {},
@@ -107,5 +111,19 @@ export const useCharacterLensStore = create<CharacterLensStoreState>()(
           return { books };
         }),
     }),
+    undefined,
+    (persisted) => {
+      if (persisted.scanCacheVersion === CHARACTER_LENS_SCAN_CACHE_VERSION) return persisted;
+      return {
+        ...persisted,
+        scanCacheVersion: CHARACTER_LENS_SCAN_CACHE_VERSION,
+        books: Object.fromEntries(
+          Object.entries(persisted.books ?? {}).map(([bookId, book]) => [
+            bookId,
+            { ...book, scannedSections: {} },
+          ]),
+        ),
+      };
+    },
   ),
 );

@@ -228,7 +228,8 @@ function isDirectoryDictionaryFile(path: string): boolean {
     ext === ".syn" ||
     ext === ".mdx" ||
     ext === ".json" ||
-    ext === ".tsv"
+    ext === ".tsv" ||
+    ext === ".txt"
   );
 }
 
@@ -254,7 +255,7 @@ async function collectDictionaryPaths(root: string): Promise<string[]> {
 export async function installDictionaryDirectory(root: string): Promise<DictionaryPackMeta[]> {
   const paths = await collectDictionaryPaths(root);
   if (!paths.length) {
-    throw new Error("目录中没有可导入的 StarDict、MDX、JSON 或 TSV 词典");
+    throw new Error("目录中没有可导入的 StarDict、MDX、JSON 或 TSV/TXT 词典");
   }
 
   const groups = new Map<string, string[]>();

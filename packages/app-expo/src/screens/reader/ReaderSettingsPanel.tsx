@@ -4,16 +4,21 @@
 import { XIcon } from "@/components/ui/Icon";
 import { useResponsiveLayout } from "@/hooks/use-responsive-layout";
 import { useColors } from "@/styles/theme";
-import type { ReadSettings } from "@readany/core/types";
-import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, Text, TouchableOpacity, View } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useTranslation } from "react-i18next";
-import { makeStyles } from "./reader-styles";
+import {
+  getPlatformService,
+  installDictionaryDirectory,
+  installDictionaryFiles,
+  removeInstalledDictionary,
+} from "@readany/core/services";
 import { useCharacterLensStore, useDictionaryStore, useFontStore } from "@readany/core/stores";
-import { useRubyStore, type RubyMode } from "@readany/core/stores/ruby-store";
-import { getPlatformService, installDictionaryFiles, removeInstalledDictionary } from "@readany/core/services";
+import { type RubyMode, useRubyStore } from "@readany/core/stores/ruby-store";
+import type { ReadSettings } from "@readany/core/types";
 import type { WordLensLevel } from "@readany/core/types";
 import { useCallback, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, Text, TouchableOpacity, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { makeStyles } from "./reader-styles";
 
 interface Props {
   visible: boolean;
@@ -569,6 +574,30 @@ function DictionarySettingsRow({
     }
   }, [t]);
 
+  const handleImportDirectory = useCallback(async () => {
+    setMessage(null);
+    setImporting(true);
+    try {
+      const platform = getPlatformService();
+      if (!platform.pickDirectory || !platform.listDirectory) {
+        throw new Error(t("dictionary.directoryUnsupported", "当前平台不支持选择词典目录"));
+      }
+      const root = await platform.pickDirectory();
+      if (!root) return;
+      const installed = await installDictionaryDirectory(root);
+      setMessage(
+        t("dictionary.imported", "已导入 {{count}} 部词典：{{names}}", {
+          count: installed.length,
+          names: installed.map((item) => item.name).join("、"),
+        }),
+      );
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setImporting(false);
+    }
+  }, [t]);
+
   const handleRemove = useCallback(async (id: string) => {
     try {
       await removeInstalledDictionary(id);
@@ -588,17 +617,26 @@ function DictionarySettingsRow({
             {t("dictionary.desc", "在难词上方显示释义，点击可查看完整词典")}
           </Text>
         </View>
-        <TouchableOpacity
-          style={[s.settingToggleBtn, s.settingToggleBtnActive]}
-          disabled={importing}
-          onPress={() => void handleImport()}
-        >
-          {importing ? (
-            <ActivityIndicator size="small" color={colors.primaryForeground} />
-          ) : (
-            <Text style={s.settingToggleTextActive}>{t("dictionary.import", "导入")}</Text>
-          )}
-        </TouchableOpacity>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <TouchableOpacity
+            style={[s.settingToggleBtn, s.settingToggleBtnActive]}
+            disabled={importing}
+            onPress={() => void handleImport()}
+          >
+            <Text style={s.settingToggleTextActive}>{t("dictionary.import", "导入文件")}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[s.settingToggleBtn, s.settingToggleBtnActive]}
+            disabled={importing}
+            onPress={() => void handleImportDirectory()}
+          >
+            {importing ? (
+              <ActivityIndicator size="small" color={colors.primaryForeground} />
+            ) : (
+              <Text style={s.settingToggleTextActive}>{t("dictionary.importDirectory", "导入目录")}</Text>
+            )}
+          </TouchableOpacity>
+        </View>
       </View>
 
       {dictionaries.map((dictionary) => (

@@ -2,6 +2,7 @@ import { load } from "cheerio/slim";
 import str2gbk from "str2gbk";
 import { buildEpub } from "../rss/epub-builder";
 import { type BrowserSession, type FetchOptions, getPlatformService } from "../services/platform";
+import { decodeTextWithFallback } from "../utils/text-decoding";
 import type {
   BookSourceAdapter,
   BookSourceBook,
@@ -25,14 +26,20 @@ const WENKU8_BROWSER_HEADERS = {
 };
 
 type Fetcher = (url: string, options?: FetchOptions) => Promise<Response>;
-type SessionProvider = (url: string) => Promise<BrowserSession>;
+type SessionProvider = (
+  url: string,
+  options?: { forceRefresh?: boolean },
+) => Promise<BrowserSession>;
 
-async function defaultSessionProvider(url: string): Promise<BrowserSession> {
+async function defaultSessionProvider(
+  url: string,
+  options?: { forceRefresh?: boolean },
+): Promise<BrowserSession> {
   const platform = getPlatformService();
   if (!platform.establishWebSession) {
     throw new Error("Browser sessions are not supported on this platform");
   }
-  return platform.establishWebSession(url);
+  return platform.establishWebSession(url, options);
 }
 
 function escapeHtml(value: string): string {
@@ -44,11 +51,7 @@ function escapeHtml(value: string): string {
 }
 
 function decodeGbk(bytes: Uint8Array): string {
-  try {
-    return new TextDecoder("gbk").decode(bytes);
-  } catch {
-    return new TextDecoder("utf-8").decode(bytes);
-  }
+  return decodeTextWithFallback(bytes, "gbk");
 }
 
 function encodeGbkQuery(value: string): string {
@@ -217,9 +220,9 @@ export class Wenku8Client {
     this.base = new URL(WENKU8_HOSTS[0]);
   }
 
-  private async refreshWebSession(): Promise<BrowserSession> {
+  private async refreshWebSession(forceRefresh = false): Promise<BrowserSession> {
     if (!this.webSessionPromise) {
-      const promise = this.sessionProvider(new URL("/login.php", this.base).href)
+      const promise = this.sessionProvider(new URL("/login.php", this.base).href, { forceRefresh })
         .then((session) => {
           this.webSession = session;
           return session;
@@ -249,7 +252,8 @@ export class Wenku8Client {
     let blockedByChallenge = false;
     let authenticationRequired = false;
     let sessionRefreshAttempted = false;
-    for (let pass = 0; pass < 2; pass++) {
+    let forceSessionRefreshAttempted = false;
+    for (let pass = 0; pass < 3; pass++) {
       let retryWithSession = false;
       blockedByChallenge = false;
       for (const candidate of candidates) {
@@ -296,7 +300,16 @@ export class Wenku8Client {
             if (!sessionRefreshAttempted) {
               sessionRefreshAttempted = true;
               try {
-                await this.refreshWebSession();
+                await this.refreshWebSession(false);
+                retryWithSession = true;
+              } catch {
+                // Keep trying the remaining hosts without a browser session.
+              }
+              if (retryWithSession) break;
+            } else if (this.webSession?.cached && !forceSessionRefreshAttempted) {
+              forceSessionRefreshAttempted = true;
+              try {
+                await this.refreshWebSession(true);
                 retryWithSession = true;
               } catch {
                 // Keep trying the remaining hosts without a browser session.

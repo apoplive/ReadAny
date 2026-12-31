@@ -13,6 +13,7 @@ import i18n from "@readany/core/i18n";
  */
 import type {
   BrowserSession,
+  DirectoryEntry,
   FetchOptions,
   FilePickerOptions,
   FileTransferOptions,
@@ -29,18 +30,37 @@ import * as LegacyFS from "expo-file-system/legacy";
 import * as Network from "expo-network";
 import * as SecureStore from "expo-secure-store";
 import * as Sharing from "expo-sharing";
-import { requestMobileWebSession } from "./mobile-web-session";
+import { getCachedMobileWebSession, requestMobileWebSession } from "./mobile-web-session";
 
 /** Simple KV storage keys tracking (SecureStore doesn't have getAllKeys) */
 const KV_KEYS_INDEX = "__readany_kv_keys__";
 const SQLITE_OPERATION_QUEUES = new Map<string, Promise<void>>();
+
+function getSafEntryName(uri: string): string {
+  const clean = uri.split(/[?#]/)[0].replace(/\\/g, "/");
+  const encoded = clean.slice(clean.lastIndexOf("/") + 1);
+  try {
+    const decoded = decodeURIComponent(encoded);
+    const separator = decoded.lastIndexOf(":");
+    return separator >= 0 ? decoded.slice(separator + 1) : decoded;
+  } catch {
+    return encoded;
+  }
+}
 
 export class ExpoPlatformService implements IPlatformService {
   readonly platformType = "mobile" as const;
   readonly isMobile = true;
   readonly isDesktop = false;
 
-  async establishWebSession(url: string): Promise<BrowserSession> {
+  async establishWebSession(
+    url: string,
+    options?: { forceRefresh?: boolean },
+  ): Promise<BrowserSession> {
+    if (!options?.forceRefresh) {
+      const cached = await getCachedMobileWebSession(url);
+      if (cached) return cached;
+    }
     return requestMobileWebSession(url);
   }
 
@@ -159,6 +179,35 @@ export class ExpoPlatformService implements IPlatformService {
     } catch {
       return null;
     }
+  }
+
+  async pickDirectory(): Promise<string | null> {
+    try {
+      const result = await LegacyFS.StorageAccessFramework.requestDirectoryPermissionsAsync();
+      return result.granted ? result.directoryUri : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async listDirectory(path: string): Promise<DirectoryEntry[]> {
+    const entries = await LegacyFS.StorageAccessFramework.readDirectoryAsync(path);
+    return Promise.all(
+      entries.map(async (uri) => {
+        let isDirectory = false;
+        try {
+          const info = await LegacyFS.getInfoAsync(uri);
+          isDirectory = info.exists && info.isDirectory;
+        } catch {
+          // Some Android document providers do not expose metadata for nested SAF URIs.
+        }
+        return {
+          name: getSafEntryName(uri),
+          path: uri,
+          isDirectory,
+        };
+      }),
+    );
   }
 
   // ---- Database (expo-sqlite) ----

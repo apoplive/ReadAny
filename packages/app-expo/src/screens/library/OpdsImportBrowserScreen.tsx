@@ -76,6 +76,7 @@ function CatalogImportBrowserScreen({
   const layout = useResponsiveLayout();
   const importBooks = useLibraryStore((state) => state.importBooks);
   const savedSources = useOpdsSourceStore((state) => state.sources);
+  const sourcesHydrated = useOpdsSourceStore((state) => state._hasHydrated);
   const addSavedSource = useOpdsSourceStore((state) => state.addSource);
   const updateSavedSource = useOpdsSourceStore((state) => state.updateSource);
   const removeSavedSource = useOpdsSourceStore((state) => state.removeSource);
@@ -112,10 +113,28 @@ function CatalogImportBrowserScreen({
   const busy = localBusy || browserBusy || importingKey !== null;
 
   useEffect(() => {
-    if (!isLightNovel || autoConnected.current) return;
+    if (!isLightNovel || !sourcesHydrated || autoConnected.current) return;
     autoConnected.current = true;
+    const latestSavedSource = savedSources
+      .filter((source) => source.kind === "light-novel")
+      .sort((left, right) => right.updatedAt - left.updatedAt)[0];
+    if (latestSavedSource) {
+      setSourceId(latestSavedSource.id);
+      setSourceName(latestSavedSource.name);
+      setAddress(latestSavedSource.url);
+      setUsername(latestSavedSource.username ?? "");
+      setPassword(latestSavedSource.password ?? "");
+      void connectSource(
+        createLightNovelSourceAdapter(
+          latestSavedSource.url,
+          latestSavedSource.username ?? "",
+          latestSavedSource.password ?? "",
+        ),
+      );
+      return;
+    }
     void connectSource(createLightNovelSourceAdapter(WENKU8_SOURCE_URL));
-  }, [connectSource, isLightNovel]);
+  }, [connectSource, isLightNovel, savedSources, sourcesHydrated]);
 
   const s = useMemo(
     () =>
