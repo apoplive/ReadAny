@@ -1,8 +1,8 @@
 import {
+  MOBILE_WEB_SESSION_USER_AGENT,
   type MobileWebSessionRequest,
   cancelMobileWebSession,
   finishMobileWebSession,
-  saveMobileWebSessionUserAgent,
   setMobileWebSessionListener,
 } from "@/lib/platform/mobile-web-session";
 import CookieManager from "@react-native-cookies/cookies";
@@ -25,30 +25,18 @@ const WENKU8_SESSION_URLS = [
   "https://www.wenku8.com/",
 ];
 
-const WEBVIEW_USER_AGENT_PROBE = `
-  if (window.ReactNativeWebView) {
-    window.ReactNativeWebView.postMessage(JSON.stringify({
-      type: "readany-user-agent",
-      userAgent: navigator.userAgent
-    }));
-  }
-  true;
-`;
-
 export function MobileWebSessionDialog() {
   const { t } = useTranslation();
   const [request, setRequest] = useState<MobileWebSessionRequest | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const currentUrlRef = useRef("");
-  const userAgentRef = useRef("");
 
   useEffect(() => setMobileWebSessionListener(setRequest), []);
 
   useEffect(() => {
     if (!request) return;
     currentUrlRef.current = request.url;
-    userAgentRef.current = "";
     setBusy(false);
     setError(null);
   }, [request]);
@@ -88,21 +76,14 @@ export function MobileWebSessionDialog() {
           t("library.lightNovel.sessionNoCookies", "尚未检测到登录状态，请先完成登录。"),
         );
       }
-      const userAgent = userAgentRef.current.trim();
-      if (!userAgent) {
-        throw new Error(
-          t("library.lightNovel.sessionInitializing", "正在初始化浏览器环境，请稍后重试。"),
-        );
-      }
       try {
         await CookieManager.flush();
       } catch {
         // Some platforms keep WebView cookies automatically without an explicit flush API.
       }
-      await saveMobileWebSessionUserAgent(userAgent);
       finishMobileWebSession(requestToFinish, {
         cookie: result.cookie,
-        userAgent,
+        userAgent: MOBILE_WEB_SESSION_USER_AGENT,
       });
       setRequest(null);
     } catch (cause) {
@@ -161,25 +142,11 @@ export function MobileWebSessionDialog() {
           <WebView
             key={request.url}
             source={{ uri: request.url }}
+            userAgent={MOBILE_WEB_SESSION_USER_AGENT}
             sharedCookiesEnabled
             thirdPartyCookiesEnabled
             javaScriptEnabled
             domStorageEnabled
-            injectedJavaScriptBeforeContentLoaded={WEBVIEW_USER_AGENT_PROBE}
-            injectedJavaScript={WEBVIEW_USER_AGENT_PROBE}
-            onMessage={(event) => {
-              try {
-                const message = JSON.parse(event.nativeEvent.data) as {
-                  type?: string;
-                  userAgent?: string;
-                };
-                if (message.type === "readany-user-agent" && message.userAgent) {
-                  userAgentRef.current = message.userAgent;
-                }
-              } catch {
-                // Ignore messages emitted by the remote page itself.
-              }
-            }}
             onNavigationStateChange={handleNavigation}
             onLoadEnd={() => {
               setTimeout(() => {
