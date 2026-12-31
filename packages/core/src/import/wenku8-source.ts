@@ -134,9 +134,9 @@ function isWenku8LoginPage(responseUrl: string, html: string): boolean {
   const $ = load(html);
   const title = $("title").first().text().trim();
   if (/(?:用户|会员|帐号|账号)?登录\s*[-_|｜]?\s*(?:轻小说文库|Wenku8)/i.test(title)) return true;
-  if ($("#content").length > 0 || $('a[href*="/book/"], a[href*="/novel/"]').length > 0)
-    return false;
-  return $('form[action*="login.php"] input[type="password"]').length > 0;
+  const hasBookLinks = $('a[href*="/book/"], a[href*="/novel/"]').length > 0;
+  const hasLoginForm = $('form[action*="login.php"] input[type="password"]').length > 0;
+  return hasLoginForm && !hasBookLinks;
 }
 
 function bookIdFromHref(href: string | undefined): string | undefined {

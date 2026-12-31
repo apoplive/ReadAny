@@ -122,6 +122,24 @@ describe("Wenku8Client", () => {
     expect(fetcher).toHaveBeenCalledOnce();
   });
 
+  it("detects a standalone login form wrapped in the content container", async () => {
+    const html = `<html><body><div id="content"><form action="/login.php"><input name="username"/><input type="password"/></form></div></body></html>`;
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(gbkResponse(html))
+      .mockResolvedValueOnce(gbkResponse(listHtml));
+    const sessionProvider = vi.fn(async () => ({
+      userAgent: "Browser Agent",
+      cookie: "jieqiUserInfo=login-token; cf_clearance=clearance-token",
+    }));
+    const client = new Wenku8Client(fetcher, sessionProvider);
+
+    const page = await client.page(WENKU8_SOURCE_URL);
+
+    expect(sessionProvider).toHaveBeenCalledOnce();
+    expect(page.books).toHaveLength(1);
+  });
+
   it("loads the built-in catalog without reading a custom JSON source", async () => {
     const fetcher = vi.fn(async () => gbkResponse(listHtml));
     const client = new Wenku8Client(fetcher);
