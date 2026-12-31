@@ -49,7 +49,7 @@ export function buildBookExternalSearchUrl(
   }
 }
 
-const CACHE_PREFIX = "readany.book-external-info.v1";
+const CACHE_PREFIX = "readany.book-external-info.v2";
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 12_000;
 const MAX_REVIEWS_PER_SOURCE = 3;
@@ -449,6 +449,8 @@ async function fetchText(url: string): Promise<string> {
     headers: {
       Accept: "application/json,text/html,application/xhtml+xml",
       "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.7",
+      "User-Agent":
+        "Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0",
     },
   });
   if (!response.ok) throw new Error(`Request failed with status ${response.status}`);
@@ -475,9 +477,15 @@ async function fetchDoubanInfo(
 }
 
 async function fetchGoodreadsInfo(book: Book): Promise<BookExternalRating | null> {
-  const query = [book.meta.title, book.meta.author].filter(Boolean).join(" ");
-  const url = `https://www.goodreads.com/book/auto_complete?format=json&q=${encodeURIComponent(query)}`;
-  const rating = parseGoodreadsSearchJson(await fetchText(url), book);
+  const queries = [book.meta.title, [book.meta.title, book.meta.author].filter(Boolean).join(" ")]
+    .map((value) => value.trim())
+    .filter((value, index, values) => value && values.indexOf(value) === index);
+  let rating: BookExternalRating | null = null;
+  for (const query of queries) {
+    const url = `https://www.goodreads.com/book/auto_complete?format=json&q=${encodeURIComponent(query)}`;
+    rating = parseGoodreadsSearchJson(await fetchText(url), book);
+    if (rating) break;
+  }
   if (!rating?.url) return rating;
 
   try {
@@ -489,9 +497,15 @@ async function fetchGoodreadsInfo(book: Book): Promise<BookExternalRating | null
 }
 
 async function fetchWereadInfo(book: Book): Promise<BookExternalRating | null> {
-  const query = [book.meta.title, book.meta.author].filter(Boolean).join(" ");
-  const url = `https://weread.qq.com/web/search/global?keyword=${encodeURIComponent(query)}&maxIdx=0&fragmentSize=120&count=5`;
-  return parseWereadSearchJson(await fetchText(url), book);
+  const queries = [book.meta.title, [book.meta.title, book.meta.author].filter(Boolean).join(" ")]
+    .map((value) => value.trim())
+    .filter((value, index, values) => value && values.indexOf(value) === index);
+  for (const query of queries) {
+    const url = `https://weread.qq.com/web/search/global?keyword=${encodeURIComponent(query)}&maxIdx=0&fragmentSize=120&count=5`;
+    const rating = parseWereadSearchJson(await fetchText(url), book);
+    if (rating) return rating;
+  }
+  return null;
 }
 
 function cacheKey(book: Book): string {

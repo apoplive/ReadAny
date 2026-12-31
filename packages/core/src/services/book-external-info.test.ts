@@ -149,6 +149,16 @@ describe("book external info", () => {
       count: 321,
       label: "神作",
     });
+    const goodreadsSearch = fetch.mock.calls
+      .map(([url]) => String(url))
+      .find((url) => url.includes("goodreads.com/book/auto_complete"));
+    const wereadSearch = fetch.mock.calls
+      .map(([url]) => String(url))
+      .find((url) => url.includes("weread.qq.com/web/search/global"));
+    expect(goodreadsSearch).toContain("q=Dune");
+    expect(goodreadsSearch).not.toContain("Dune%20Frank");
+    expect(wereadSearch).toContain("keyword=Dune");
+    expect(wereadSearch).not.toContain("Dune%20Frank");
 
     const callCount = fetch.mock.calls.length;
     const cached = await fetchBookExternalInfo(book);
