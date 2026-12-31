@@ -871,6 +871,8 @@ export interface FoliateViewerHandle {
   refreshWordLens: () => Promise<void>;
   /** Re-apply or remove Character Lens annotations in loaded documents */
   refreshCharacterLens: () => Promise<void>;
+  /** Manually analyze the current chapter even when automatic analysis is disabled */
+  analyzeCurrentCharacterLens: () => Promise<void>;
 }
 
 interface FoliateViewerProps {
@@ -959,7 +961,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
     const onCharacterLensStatusRef = useRef(onCharacterLensStatus);
     onCharacterLensStatusRef.current = onCharacterLensStatus;
     const characterAnalysisInFlightRef = useRef(new Set<number>());
-    const analyzeCurrentCharacterLensRef = useRef<(() => Promise<void>) | null>(null);
+    const analyzeCurrentCharacterLensRef = useRef<((force?: boolean) => Promise<void>) | null>(null);
     const wordLensTasksRef = useRef(new Map<Document, () => void>());
     const characterLensTasksRef = useRef(new Map<Document, () => void>());
     const characterLensPreloadCancelsRef = useRef<Array<() => void>>([]);
@@ -1048,10 +1050,6 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         );
         const { useCharacterLensStore } = await import("@readany/core/stores/character-lens-store");
         const store = useCharacterLensStore.getState();
-        if (!store.isEnabledForBook(bookKey)) {
-          removeCharacterLensAnnotations(doc);
-          return 0;
-        }
         const profiles = store.getBookProfiles(bookKey);
         if (!profiles.length) {
           removeCharacterLensAnnotations(doc);
@@ -2315,6 +2313,13 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             console.warn("[refreshCharacterLens] Error:", err);
           }
         },
+        analyzeCurrentCharacterLens: async () => {
+          try {
+            await analyzeCurrentCharacterLensRef.current?.(true);
+          } catch (err) {
+            console.warn("[analyzeCurrentCharacterLens] Error:", err);
+          }
+        },
       }),
       [viewReady, scheduleWordLens],
     );
@@ -2501,10 +2506,10 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
     );
 
     const analyzeCharacterLensDoc = useCallback(
-      async (doc: Document, sectionIndex: number) => {
+      async (doc: Document, sectionIndex: number, force = false) => {
         const { useCharacterLensStore } = await import("@readany/core/stores/character-lens-store");
         const store = useCharacterLensStore.getState();
-        if (!store.isEnabledForBook(bookKey)) {
+        if (!force && !store.isEnabledForBook(bookKey)) {
           removeCharacterLensAnnotations(doc);
           return;
         }
@@ -2741,22 +2746,23 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
     );
 
     useEffect(() => {
-      analyzeCurrentCharacterLensRef.current = async () => {
+      analyzeCurrentCharacterLensRef.current = async (force = false) => {
         const contents = viewRef.current?.renderer?.getContents?.() ?? [];
         for (const content of contents) {
           if (content?.doc) {
-            scheduleCharacterLens(
-              content.doc as Document,
-              typeof content.index === "number" ? content.index : 0,
-              0,
-            );
+            const sectionIndex = typeof content.index === "number" ? content.index : 0;
+            if (force) {
+              await analyzeCharacterLensDoc(content.doc as Document, sectionIndex, true);
+            } else {
+              scheduleCharacterLens(content.doc as Document, sectionIndex, 0);
+            }
           }
         }
       };
       return () => {
         analyzeCurrentCharacterLensRef.current = null;
       };
-    }, [scheduleCharacterLens]);
+    }, [analyzeCharacterLensDoc, scheduleCharacterLens]);
 
     // --- Section load handler ---
     // Use stable ref-based handler so openBook can register it once and it always

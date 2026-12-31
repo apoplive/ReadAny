@@ -3,6 +3,7 @@ import { BookmarkRibbon } from "@/components/reader/BookmarkRibbon";
 import { CharacterLensModal } from "@/components/reader/CharacterLensModal";
 import { ChapterTranslationSheet } from "@/components/reader/ChapterTranslationSheet";
 import { DictionaryLookupModal } from "@/components/reader/DictionaryLookupModal";
+import { LensProgressRing } from "@/components/reader/LensProgressRing";
 import { ReadingProgressSlider } from "@/components/reader/ReadingProgressSlider";
 import { SelectionPopover } from "@/components/reader/SelectionPopover";
 import { StylusAnnotationModal } from "@/components/reader/StylusAnnotationModal";
@@ -18,6 +19,7 @@ import {
   HeadphonesIcon,
   LanguagesIcon,
   NotebookPenIcon,
+  ScanFaceIcon,
   SearchIcon,
   XIcon,
 } from "@/components/ui/Icon";
@@ -346,6 +348,11 @@ export function ReaderScreen({ route, navigation }: Props) {
 
   // Chapter translation state
   const [currentSectionIndex, setCurrentSectionIndex] = useState(0);
+  const currentCharacterSectionScanned = useCharacterLensStore((state) =>
+    Boolean(state.books[bookId]?.scannedSections[String(currentSectionIndex)]),
+  );
+  const [manualCharacterLensAnalyzing, setManualCharacterLensAnalyzing] = useState(false);
+  const characterLensManualInFlightRef = useRef(false);
   const chapterTranslationBridgeRef = useRef<{
     getChapterParagraphs: () => Promise<Array<{ id: string; text: string; tagName: string }>>;
     injectChapterTranslations: (
@@ -968,7 +975,7 @@ export function ReaderScreen({ route, navigation }: Props) {
 
   useEffect(() => {
     if (!webViewReady) return;
-    if (!characterLensEnabled || characterProfiles.length === 0) {
+    if (characterProfiles.length === 0) {
       bridge.removeCharacterLens();
       return;
     }
@@ -981,136 +988,169 @@ export function ReaderScreen({ route, navigation }: Props) {
     currentSectionIndex,
     currentPage,
     currentCfi,
-    characterLensEnabled,
     characterProfiles,
     bridge.removeCharacterLens,
     bridge.setCharacterLensProfiles,
   ]);
 
-  useEffect(() => {
-    if (!webViewReady || loading || !characterLensEnabled) return;
+  const runCharacterLensAnalysis = useCallback(async (requestedIndexes: number[]) => {
     const currentIndex = currentSectionIndex;
-    const targetIndexes = [currentIndex, currentIndex + 1, currentIndex + 2];
     const initialStore = useCharacterLensStore.getState();
-    if (
-      targetIndexes.every(
-        (sectionIndex) =>
-          initialStore.isSectionScanned(bookId, sectionIndex) ||
-          characterAnalysisInFlightRef.current.has(sectionIndex),
-      )
-    ) {
-      return;
+    const targetIndexes = Array.from(new Set(requestedIndexes)).filter(
+      (sectionIndex) =>
+        Number.isInteger(sectionIndex) &&
+        sectionIndex >= 0 &&
+        !initialStore.isSectionScanned(bookId, sectionIndex) &&
+        !characterAnalysisInFlightRef.current.has(sectionIndex),
+    );
+    if (targetIndexes.length === 0) return;
+    for (const sectionIndex of targetIndexes) {
+      characterAnalysisInFlightRef.current.add(sectionIndex);
     }
-    void (async () => {
-      try {
-        const sectionTexts = await bridge.getSectionTexts(currentIndex, currentIndex + 2);
-        const currentSection = sectionTexts.find((section) => section.index === currentIndex);
-        let paragraphText = "";
-        if (!currentSection?.text.trim()) {
-          const paragraphs = await bridge.getChapterParagraphs();
-          paragraphText = paragraphs
-            .map((paragraph) => paragraph.text)
-            .join("\n")
-            .trim()
-            .slice(0, 100_000);
-        }
-        const indexedSectionTexts = currentSection
-          ? sectionTexts
-          : [
+
+    try {
+      const sectionTexts = await bridge.getSectionTexts(
+        Math.min(...targetIndexes),
+        Math.max(...targetIndexes),
+      );
+      const currentSection = sectionTexts.find((section) => section.index === currentIndex);
+      let paragraphText = "";
+      if (targetIndexes.includes(currentIndex) && !currentSection?.text.trim()) {
+        const paragraphs = await bridge.getChapterParagraphs();
+        paragraphText = paragraphs
+          .map((paragraph) => paragraph.text)
+          .join("\n")
+          .trim()
+          .slice(0, 100_000);
+      }
+      const indexedSectionTexts = currentSection
+        ? sectionTexts
+        : targetIndexes.includes(currentIndex)
+          ? [
               ...sectionTexts,
               {
                 index: currentIndex,
                 title: currentChapter || `第 ${currentIndex + 1} 章`,
                 text: paragraphText,
               },
-            ].sort((left, right) => left.index - right.index);
-        for (const sectionIndex of targetIndexes) {
-          const store = useCharacterLensStore.getState();
-          if (
-            store.isSectionScanned(bookId, sectionIndex) ||
-            characterAnalysisInFlightRef.current.has(sectionIndex)
-          ) {
-            continue;
-          }
-          const section = indexedSectionTexts.find((item) => item.index === sectionIndex);
-          const chapterText =
-            (section?.text || "").trim() ||
-            (sectionIndex === currentIndex ? paragraphText.trim() : "");
-          if (chapterText.length < 40) {
-            continue;
-          }
-          const chapterTitle = section?.title || `第 ${sectionIndex + 1} 章`;
-          characterAnalysisInFlightRef.current.add(sectionIndex);
-          try {
-            const knownProfiles = store.getBookProfiles(bookId);
-            let detections = await detectCharactersWithVectorIndex({
-              bookId,
-              sectionIndex,
+            ].sort((left, right) => left.index - right.index)
+          : sectionTexts;
+      for (const sectionIndex of targetIndexes) {
+        const store = useCharacterLensStore.getState();
+        if (store.isSectionScanned(bookId, sectionIndex)) continue;
+        const section = indexedSectionTexts.find((item) => item.index === sectionIndex);
+        const chapterText =
+          (section?.text || "").trim() ||
+          (sectionIndex === currentIndex ? paragraphText.trim() : "");
+        if (chapterText.length < 40) {
+          store.markSectionScanned(bookId, sectionIndex);
+          continue;
+        }
+        const chapterTitle = section?.title || `第 ${sectionIndex + 1} 章`;
+        try {
+          const knownProfiles = store.getBookProfiles(bookId);
+          let detections = await detectCharactersWithVectorIndex({
+            bookId,
+            sectionIndex,
+            chapterText,
+            knownProfiles,
+          });
+          if (detections === null) {
+            detections = await analyzeCharactersWithAI(useSettingsStore.getState().aiConfig, {
+              bookTitle: bookId,
+              chapterIndex: sectionIndex,
+              chapterTitle,
               chapterText,
               knownProfiles,
+              chapterTitles: indexedSectionTexts
+                .filter(({ index }) => index <= sectionIndex)
+                .map(({ index, title }) => ({ index, title })),
             });
-            if (detections === null) {
-              detections = await analyzeCharactersWithAI(useSettingsStore.getState().aiConfig, {
-                bookTitle: bookId,
-                chapterIndex: sectionIndex,
-                chapterTitle,
-                chapterText,
-                knownProfiles,
-                chapterTitles: indexedSectionTexts
-                  .filter(({ index }) => index <= sectionIndex)
-                  .map(({ index, title }) => ({ index, title })),
-              });
-            }
-            if (detections.length) {
-              store.upsertCharacters(
-                bookId,
-                detections.map((detection) => ({
-                  ...detection,
-                  appearances: findCharacterAppearances(
-                    detection,
-                    indexedSectionTexts,
-                    sectionIndex,
-                  ),
-                })),
-              );
-              const profiles = store.getBookProfiles(bookId);
-              await Promise.all(
-                detections.map((detection) => {
-                  const profile = profiles.find(
-                    (item) =>
-                      item.name.toLocaleLowerCase() === detection.name.toLocaleLowerCase(),
-                  );
-                  return profile
-                    ? saveCharacterLensNote({
-                        bookId,
-                        profile,
-                        chapterTitle: profile.appearances[0]?.chapterTitle,
-                      })
-                    : null;
-                }),
-              );
-              await loadAnnotations(bookId);
-            }
-            store.markSectionScanned(bookId, sectionIndex);
-          } finally {
-            characterAnalysisInFlightRef.current.delete(sectionIndex);
           }
+          if (detections.length) {
+            store.upsertCharacters(
+              bookId,
+              detections.map((detection) => ({
+                ...detection,
+                appearances: findCharacterAppearances(
+                  detection,
+                  indexedSectionTexts,
+                  sectionIndex,
+                ),
+              })),
+            );
+            const profiles = store.getBookProfiles(bookId);
+            await Promise.all(
+              detections.map((detection) => {
+                const profile = profiles.find(
+                  (item) =>
+                    item.name.toLocaleLowerCase() === detection.name.toLocaleLowerCase(),
+                );
+                return profile
+                  ? saveCharacterLensNote({
+                      bookId,
+                      profile,
+                      chapterTitle: profile.appearances[0]?.chapterTitle,
+                    })
+                  : null;
+              }),
+            );
+            await loadAnnotations(bookId);
+          }
+          store.markSectionScanned(bookId, sectionIndex);
+        } catch (error) {
+          console.warn("[ReaderScreen] Character Lens analysis failed:", error);
         }
-      } catch (error) {
-        console.warn("[ReaderScreen] Character Lens analysis failed:", error);
       }
-    })();
+    } catch (error) {
+      console.warn("[ReaderScreen] Character Lens analysis failed:", error);
+    } finally {
+      for (const sectionIndex of targetIndexes) {
+        characterAnalysisInFlightRef.current.delete(sectionIndex);
+      }
+    }
+  }, [
+    bookId,
+    currentSectionIndex,
+    currentChapter,
+    bridge.getChapterParagraphs,
+    bridge.getSectionTexts,
+    loadAnnotations,
+  ]);
+
+  useEffect(() => {
+    if (!webViewReady || loading || !characterLensEnabled) return;
+    void runCharacterLensAnalysis([
+      currentSectionIndex,
+      currentSectionIndex + 1,
+      currentSectionIndex + 2,
+    ]);
   }, [
     webViewReady,
     loading,
     characterLensEnabled,
     currentSectionIndex,
-    currentChapter,
-    bookId,
-    bridge.getChapterParagraphs,
-    bridge.getSectionTexts,
-    loadAnnotations,
+    runCharacterLensAnalysis,
   ]);
+
+  const handleManualCharacterLensAnalysis = useCallback(async () => {
+    if (characterLensManualInFlightRef.current) return;
+    const store = useCharacterLensStore.getState();
+    if (
+      store.isSectionScanned(bookId, currentSectionIndex) ||
+      characterAnalysisInFlightRef.current.has(currentSectionIndex)
+    ) {
+      return;
+    }
+    characterLensManualInFlightRef.current = true;
+    setManualCharacterLensAnalyzing(true);
+    try {
+      await runCharacterLensAnalysis([currentSectionIndex]);
+    } finally {
+      characterLensManualInFlightRef.current = false;
+      setManualCharacterLensAnalyzing(false);
+    }
+  }, [bookId, currentSectionIndex, runCharacterLensAnalysis]);
 
   useEffect(() => {
     noteTooltipVisibleRef.current = !!noteTooltip;
@@ -2048,6 +2088,21 @@ export function ReaderScreen({ route, navigation }: Props) {
             onPress={() => setShowChapterTranslation(true)}
           >
             <LanguagesIcon size={18} color="#fff" />
+          </TouchableOpacity>
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel={t("characterLens.manualAnalyze", "透镜分析")}
+            disabled={manualCharacterLensAnalyzing || currentCharacterSectionScanned}
+            style={[
+              s.floatingToolBtn,
+              (manualCharacterLensAnalyzing || currentCharacterSectionScanned) &&
+                s.floatingToolBtnActive,
+              currentCharacterSectionScanned && { opacity: 0.55 },
+            ]}
+            onPress={() => void handleManualCharacterLensAnalysis()}
+          >
+            <ScanFaceIcon size={20} color="#fff" />
+            {manualCharacterLensAnalyzing ? <LensProgressRing /> : null}
           </TouchableOpacity>
           <TouchableOpacity
             style={[

@@ -723,9 +723,9 @@ function CharacterLensSettingsRow({
     <View style={[s.settingRow, { flexDirection: "column", alignItems: "stretch", gap: 8 }]}>
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
         <View style={{ flex: 1 }}>
-          <Text style={s.settingLabel}>{t("characterLens.title", "人物透镜")}</Text>
+          <Text style={s.settingLabel}>{t("characterLens.autoTitle", "自动人物透镜")}</Text>
           <Text style={[s.settingLabel, { fontSize: 11, opacity: 0.6, marginTop: 2 }]}>
-            {t("characterLens.descShort", "AI 标记人物姓名，显示身份与此前出现章节")}
+            {t("characterLens.autoDescShort", "自动预分析当前及后续章节，显示人物身份与出现位置")}
           </Text>
         </View>
         <TouchableOpacity
@@ -738,7 +738,7 @@ function CharacterLensSettingsRow({
         </TouchableOpacity>
       </View>
       <Text style={[s.settingLabel, { fontSize: 10, opacity: 0.55 }]}>
-        {t("characterLens.aiHint", "分析章节时会调用“设置 → AI”中当前启用的模型与 API。")}
+        {t("characterLens.aiHint", "自动或手动分析章节时会调用“设置 → AI”中当前启用的模型与 API。")}
       </Text>
       {profileCount > 0 ? (
         <TouchableOpacity onPress={() => clearBook(bookId)}>

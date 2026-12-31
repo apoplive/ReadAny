@@ -595,11 +595,6 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   const wordLensLevel = useDictionaryStore((s) => s.wordLensLevel);
   const bookWordLensEnabled = useDictionaryStore((s) => s.bookWordLensSettings[bookId]);
   const wordLensEnabled = bookWordLensEnabled ?? wordLensGlobalEnabled;
-  const characterLensGlobalEnabled = useCharacterLensStore((state) => state.enabled);
-  const bookCharacterLensEnabled = useCharacterLensStore(
-    (state) => state.bookCharacterLensSettings[bookId],
-  );
-  const characterLensEnabled = bookCharacterLensEnabled ?? characterLensGlobalEnabled;
   const characterProfiles = useCharacterLensStore((state) => state.books[bookId]?.profiles);
 
   const isBookmarked = bookmarks.some(
@@ -614,6 +609,11 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
 
   // Current section index for chapter translation
   const [currentSectionIndex, setCurrentSectionIndex] = useState(0);
+  const currentCharacterSectionScanned = useCharacterLensStore((state) =>
+    Boolean(state.books[bookId]?.scannedSections[String(currentSectionIndex)]),
+  );
+  const [manualCharacterLensAnalyzing, setManualCharacterLensAnalyzing] = useState(false);
+  const characterLensManualInFlightRef = useRef(false);
   const [currentSectionTotal, setCurrentSectionTotal] = useState<number | null>(null);
   const currentSectionIndexRef = useRef(0);
   const currentSectionTotalRef = useRef<number | null>(null);
@@ -1996,7 +1996,19 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   useEffect(() => {
     if (!foliateReady) return;
     void foliateRef.current?.refreshCharacterLens();
-  }, [foliateReady, characterLensEnabled, characterProfiles, currentSectionIndex]);
+  }, [foliateReady, characterProfiles, currentSectionIndex]);
+
+  const handleManualCharacterLensAnalysis = useCallback(async () => {
+    if (characterLensManualInFlightRef.current || currentCharacterSectionScanned) return;
+    characterLensManualInFlightRef.current = true;
+    setManualCharacterLensAnalyzing(true);
+    try {
+      await foliateRef.current?.analyzeCurrentCharacterLens();
+    } finally {
+      characterLensManualInFlightRef.current = false;
+      setManualCharacterLensAnalyzing(false);
+    }
+  }, [currentCharacterSectionScanned]);
 
   const handleAskAI = useCallback(() => {
     if (selection?.text) {
@@ -3371,6 +3383,9 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
             onToggleChat={handleToggleChat}
             onToggleTTS={handleToggleTTS}
             chapterTranslationState={chapterTranslation.state}
+            isCharacterLensAnalyzing={manualCharacterLensAnalyzing}
+            isCharacterLensAnalyzed={currentCharacterSectionScanned}
+            onCharacterLensAnalyze={handleManualCharacterLensAnalysis}
             onChapterTranslationStart={chapterTranslation.startTranslation}
             onChapterTranslationCancel={chapterTranslation.cancelTranslation}
             onToggleOriginalVisible={chapterTranslation.toggleOriginalVisible}

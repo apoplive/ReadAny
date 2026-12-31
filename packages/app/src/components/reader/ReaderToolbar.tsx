@@ -19,6 +19,7 @@ import {
   PenLine,
   Pin,
   RotateCcw,
+  ScanFace,
   Search,
   Settings,
   Undo,
@@ -45,6 +46,9 @@ interface ReaderToolbarProps {
   onToggleChat?: () => void;
   onToggleTTS?: () => void;
   chapterTranslationState: ChapterTranslationState;
+  isCharacterLensAnalyzing: boolean;
+  isCharacterLensAnalyzed: boolean;
+  onCharacterLensAnalyze: () => void;
   onChapterTranslationStart: (targetLang?: string) => void;
   onChapterTranslationCancel: () => void;
   onToggleOriginalVisible: () => void;
@@ -80,6 +84,9 @@ export function ReaderToolbar({
   onToggleChat,
   onToggleTTS,
   chapterTranslationState,
+  isCharacterLensAnalyzing,
+  isCharacterLensAnalyzed,
+  onCharacterLensAnalyze,
   onChapterTranslationStart,
   onChapterTranslationCancel,
   onToggleOriginalVisible,
@@ -243,6 +250,26 @@ export function ReaderToolbar({
           onToggleTranslationVisible={onToggleTranslationVisible}
           onReset={onChapterTranslationReset}
         />
+        <Button
+          variant="ghost"
+          size="icon"
+          className={`relative h-7 w-7 ${
+            isCharacterLensAnalyzed ? "bg-primary/10 text-primary" : ""
+          }`}
+          disabled={isCharacterLensAnalyzing || isCharacterLensAnalyzed}
+          onClick={onCharacterLensAnalyze}
+          title={
+            isCharacterLensAnalyzed
+              ? t("characterLens.analyzed", "本章已分析")
+              : t("characterLens.manualAnalyze", "透镜分析")
+          }
+          aria-label={t("characterLens.manualAnalyze", "透镜分析")}
+        >
+          <ScanFace className="h-3.5 w-3.5" />
+          {isCharacterLensAnalyzing ? (
+            <span className="pointer-events-none absolute inset-0.5 animate-spin rounded-full border-2 border-transparent border-t-primary border-r-primary/60" />
+          ) : null}
+        </Button>
         <SyncButton iconSize={14} className="h-7 w-7" />
         {isFixedLayout && (
           <div

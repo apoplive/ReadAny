@@ -26,12 +26,12 @@ export function CharacterLensSettingsSection() {
         <div>
           <h2 className="flex items-center gap-1.5 text-sm font-medium text-foreground">
             <ScanFace className="h-4 w-4" />
-            {t("characterLens.title", "人物透镜")}
+            {t("characterLens.autoTitle", "自动人物透镜")}
           </h2>
           <p className="mt-1 text-xs leading-5 text-muted-foreground">
             {t(
-              "characterLens.desc",
-              "使用当前 AI 模型标记人物姓名，并以波浪线显示身份与此前出现章节。点击姓名可查看人物档案。",
+              "characterLens.autoDesc",
+              "自动预分析当前及后续章节，使用当前 AI 模型标记人物姓名并显示人物档案。关闭后仍可使用阅读器中的“透镜分析”手动分析当前章节。",
             )}
           </p>
         </div>
