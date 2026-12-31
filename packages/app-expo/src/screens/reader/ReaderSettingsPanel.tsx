@@ -545,12 +545,6 @@ function DictionarySettingsRow({
       const platform = getPlatformService();
       const picked = await platform.pickFile({
         multiple: true,
-        filters: [
-          {
-            name: t("dictionary.fileFilter", "词典文件"),
-            extensions: ["ifo", "idx", "dict", "dz", "syn", "mdx", "json", "tsv", "txt"],
-          },
-        ],
       });
       if (!picked) return;
       const paths = Array.isArray(picked) ? picked : [picked];

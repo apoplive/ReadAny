@@ -3,6 +3,8 @@ import {
   type MobileWebSessionRequest,
   cancelMobileWebSession,
   finishMobileWebSession,
+  persistMobileWebSession,
+  readMobileWenku8Cookies,
   setMobileWebSessionListener,
 } from "@/lib/platform/mobile-web-session";
 import CookieManager from "@react-native-cookies/cookies";
@@ -41,37 +43,17 @@ export function MobileWebSessionDialog() {
     setError(null);
   }, [request]);
 
-  const readCookieHeader = async (
-    urls: string[],
-  ): Promise<{ cookie: string; hasLogin: boolean }> => {
-    const cookies = new Map<string, string>();
-    for (const url of new Set(urls)) {
-      try {
-        const stored = await CookieManager.get(url);
-        for (const [name, value] of Object.entries(stored)) {
-          if (value.value) cookies.set(name, value.value);
-        }
-      } catch {
-        // A WebView may only expose cookies for its current host.
-      }
-    }
-    return {
-      cookie: Array.from(cookies, ([name, value]) => `${name}=${value}`).join("; "),
-      hasLogin: cookies.has("jieqiUserInfo"),
-    };
-  };
-
   const complete = async (requestToFinish = request) => {
     if (!requestToFinish || busy) return;
     setBusy(true);
     setError(null);
     try {
-      const result = await readCookieHeader([
+      const result = await readMobileWenku8Cookies([
         currentUrlRef.current,
         requestToFinish.url,
         ...WENKU8_SESSION_URLS,
       ]);
-      if (!result.cookie) {
+      if (!result.cookie || !result.hasLogin) {
         throw new Error(
           t("library.lightNovel.sessionNoCookies", "尚未检测到登录状态，请先完成登录。"),
         );
@@ -81,10 +63,12 @@ export function MobileWebSessionDialog() {
       } catch {
         // Some platforms keep WebView cookies automatically without an explicit flush API.
       }
-      finishMobileWebSession(requestToFinish, {
+      const session = {
         cookie: result.cookie,
         userAgent: MOBILE_WEB_SESSION_USER_AGENT,
-      });
+      };
+      await persistMobileWebSession(session);
+      finishMobileWebSession(requestToFinish, session);
       setRequest(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -105,7 +89,7 @@ export function MobileWebSessionDialog() {
       return;
     }
     setTimeout(() => {
-      void readCookieHeader([navigation.url, ...WENKU8_SESSION_URLS]).then((result) => {
+      void readMobileWenku8Cookies([navigation.url, ...WENKU8_SESSION_URLS]).then((result) => {
         if (result.hasLogin && /(?:^|;\s*)cf_clearance=/.test(result.cookie)) {
           void complete(request);
         }
@@ -150,7 +134,7 @@ export function MobileWebSessionDialog() {
             onNavigationStateChange={handleNavigation}
             onLoadEnd={() => {
               setTimeout(() => {
-                void readCookieHeader([currentUrlRef.current, ...WENKU8_SESSION_URLS]).then(
+                void readMobileWenku8Cookies([currentUrlRef.current, ...WENKU8_SESSION_URLS]).then(
                   (result) => {
                     if (result.hasLogin && /(?:^|;\s*)cf_clearance=/.test(result.cookie)) {
                       void complete(request);

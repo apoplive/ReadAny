@@ -455,8 +455,10 @@ export class Wenku8Client {
     let authenticationRequired = false;
     let sessionRefreshAttempted = false;
     let forceSessionRefreshAttempted = false;
-    for (let pass = 0; pass < 3; pass++) {
+    let rateLimitRetries = 0;
+    for (let pass = 0; pass < 5; pass++) {
       let retryWithSession = false;
+      let rateLimited = false;
       blockedByChallenge = false;
       for (const candidate of candidates) {
         let response: Response;
@@ -481,12 +483,11 @@ export class Wenku8Client {
         }
         lastStatus = response.status;
         if (response.status === 401) throw new OpdsError("credentials");
-        if (
-          response.ok ||
-          response.status === 403 ||
-          response.status === 429 ||
-          response.status === 503
-        ) {
+        if (response.status === 429 || response.status === 503) {
+          rateLimited = true;
+          continue;
+        }
+        if (response.ok || response.status === 403) {
           let html = "";
           try {
             html = decodeGbk(new Uint8Array(await response.arrayBuffer()));
@@ -528,7 +529,13 @@ export class Wenku8Client {
           }
         }
       }
-      if (!retryWithSession) break;
+      if (retryWithSession) continue;
+      if (rateLimited && rateLimitRetries < 2) {
+        rateLimitRetries++;
+        await waitFor(1_000 * rateLimitRetries, signal);
+        continue;
+      }
+      break;
     }
     if (authenticationRequired) throw new BookSourceError("blocked");
     if (blockedByChallenge) throw new BookSourceError("blocked");
