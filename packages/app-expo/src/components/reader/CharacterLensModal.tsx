@@ -8,15 +8,24 @@ import { useTranslation } from "react-i18next";
 interface Props {
   visible: boolean;
   profile: CharacterLensProfile | null;
+  maxChapterIndex?: number;
   onClose: () => void;
   onNavigate: (chapterIndex: number) => void;
 }
 
-export function CharacterLensModal({ visible, profile, onClose, onNavigate }: Props) {
+export function CharacterLensModal({
+  visible,
+  profile,
+  maxChapterIndex,
+  onClose,
+  onNavigate,
+}: Props) {
   const colors = useColors();
   const { t } = useTranslation();
   const appearances = (profile?.appearances ?? []).filter(
-    (appearance) => !profile || isCharacterAppearanceVerified(profile, appearance),
+    (appearance) =>
+      (!profile || isCharacterAppearanceVerified(profile, appearance)) &&
+      (maxChapterIndex === undefined || appearance.chapterIndex <= maxChapterIndex),
   );
   const getChapterLabel = (index: number, title: string) => {
     const fallback = t("characterLens.chapter", "第 {{index}} 章", { index: index + 1 });

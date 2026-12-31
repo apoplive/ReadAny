@@ -962,13 +962,16 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
     const analyzeCurrentCharacterLensRef = useRef<(() => Promise<void>) | null>(null);
     const wordLensTasksRef = useRef(new Map<Document, () => void>());
     const characterLensTasksRef = useRef(new Map<Document, () => void>());
+    const characterLensPreloadCancelsRef = useRef<Array<() => void>>([]);
 
     useEffect(() => {
       return () => {
         for (const cancel of wordLensTasksRef.current.values()) cancel();
         for (const cancel of characterLensTasksRef.current.values()) cancel();
+        for (const cancel of characterLensPreloadCancelsRef.current) cancel();
         wordLensTasksRef.current.clear();
         characterLensTasksRef.current.clear();
+        characterLensPreloadCancelsRef.current = [];
       };
     }, [bookKey]);
 
@@ -2706,6 +2709,37 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
       [analyzeCharacterLensDoc],
     );
 
+    const preloadCharacterLensSections = useCallback(
+      (sectionIndex: number) => {
+        for (const cancel of characterLensPreloadCancelsRef.current) cancel();
+        characterLensPreloadCancelsRef.current = [];
+
+        const sections = bookDoc.sections ?? [];
+        for (let offset = 1; offset <= 2; offset++) {
+          const targetIndex = sectionIndex + offset;
+          const section = sections[targetIndex];
+          if (!section || typeof section.createDocument !== "function") continue;
+          const cancel = scheduleIdleTask(async () => {
+            const { useCharacterLensStore } = await import(
+              "@readany/core/stores/character-lens-store"
+            );
+            const store = useCharacterLensStore.getState();
+            if (
+              !store.isEnabledForBook(bookKey) ||
+              store.isSectionScanned(bookKey, targetIndex) ||
+              characterAnalysisInFlightRef.current.has(targetIndex)
+            ) {
+              return;
+            }
+            const preloadDoc = await section.createDocument();
+            await analyzeCharacterLensDoc(preloadDoc, targetIndex);
+          }, 1500 + offset * 100);
+          characterLensPreloadCancelsRef.current.push(cancel);
+        }
+      },
+      [analyzeCharacterLensDoc, bookDoc.sections, bookKey],
+    );
+
     useEffect(() => {
       analyzeCurrentCharacterLensRef.current = async () => {
         const contents = viewRef.current?.renderer?.getContents?.() ?? [];
@@ -2783,7 +2817,10 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         })();
 
         scheduleWordLens(detail.doc as Document, 900);
-        scheduleCharacterLens(detail.doc as Document, detail.index ?? 0, 1400);
+        const sectionIndex = detail.index ?? 0;
+        void refreshCharacterLensDoc(detail.doc as Document);
+        scheduleCharacterLens(detail.doc as Document, sectionIndex, 1400);
+        preloadCharacterLensSections(sectionIndex);
       },
       [
         appTheme,
@@ -2794,8 +2831,10 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         isFixedLayout,
         format,
         applyPdfPageThemeFilter,
+        refreshCharacterLensDoc,
         scheduleWordLens,
         scheduleCharacterLens,
+        preloadCharacterLensSections,
       ],
     );
     const docLoadHandlerRef = useRef(docLoadHandlerImpl);
