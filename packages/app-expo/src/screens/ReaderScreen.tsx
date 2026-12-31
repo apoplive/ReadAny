@@ -1003,7 +1003,7 @@ export function ReaderScreen({ route, navigation }: Props) {
     }
     void (async () => {
       try {
-        const sectionTexts = await bridge.getSectionTexts(currentIndex + 2);
+        const sectionTexts = await bridge.getSectionTexts(currentIndex, currentIndex + 2);
         const paragraphs = await bridge.getChapterParagraphs();
         const paragraphText = paragraphs.map((paragraph) => paragraph.text).join("\n").trim();
         const currentSection = sectionTexts.find((section) => section.index === currentIndex);
@@ -1027,9 +1027,8 @@ export function ReaderScreen({ route, navigation }: Props) {
           }
           const section = indexedSectionTexts.find((item) => item.index === sectionIndex);
           const chapterText =
-            sectionIndex === currentIndex && paragraphText.length >= 40
-              ? paragraphText
-              : (section?.text || "").trim();
+            (section?.text || "").trim() ||
+            (sectionIndex === currentIndex ? paragraphText.trim() : "");
           if (chapterText.length < 40) {
             continue;
           }

@@ -32,7 +32,7 @@ function emptyBookState(): CharacterLensBookState {
   return { profiles: {}, scannedSections: {} };
 }
 
-const CHARACTER_LENS_SCAN_CACHE_VERSION = 2;
+const CHARACTER_LENS_SCAN_CACHE_VERSION = 3;
 
 export const useCharacterLensStore = create<CharacterLensStoreState>()(
   withPersist<CharacterLensStoreState>(

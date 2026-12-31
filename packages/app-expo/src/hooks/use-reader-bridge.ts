@@ -775,12 +775,24 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
   }, []);
 
   const getSectionTexts = useCallback(
-    (maxIndex: number) =>
+    (minIndex: number, maxIndex: number) =>
       new Promise<Array<{ index: number; title: string; text: string }>>((resolve) => {
         const requestId = createRequestId("sections");
-        pendingSectionTextsResolveRef.current.set(requestId, resolve);
+        const timeout = setTimeout(() => {
+          if (pendingSectionTextsResolveRef.current.get(requestId) === resolveWithTimeout) {
+            pendingSectionTextsResolveRef.current.delete(requestId);
+            resolve([]);
+          }
+        }, 15_000);
+        const resolveWithTimeout = (
+          sections: Array<{ index: number; title: string; text: string }>,
+        ) => {
+          clearTimeout(timeout);
+          resolve(sections);
+        };
+        pendingSectionTextsResolveRef.current.set(requestId, resolveWithTimeout);
         inject(
-          `window.doGetSectionTexts && window.doGetSectionTexts(${Number(maxIndex)}, ${JSON.stringify(requestId)})`,
+          `window.doGetSectionTexts && window.doGetSectionTexts(${Number(minIndex)}, ${Number(maxIndex)}, ${JSON.stringify(requestId)})`,
         );
       }),
     [createRequestId, inject],

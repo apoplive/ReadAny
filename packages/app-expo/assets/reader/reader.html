@@ -163,7 +163,7 @@
 
   <script>
 (() => {
-  // ../core/src/reader/justified-text.ts
+  // packages/core/src/reader/justified-text.ts
   var BR_CONTAINER_SELECTOR = "p, div, blockquote, dd, li, h1, h2, h3, h4, h5, h6, td, th, section, article, caption, figcaption";
   var PIN_ATTR = "data-readany-justify-pinned";
   var ORIGINAL_ATTR = "data-readany-justify-original";
@@ -332,7 +332,7 @@ ${rules.map((rule) => `  ${rule}`).join("\n")}
     };
   }
 
-  // ../core/src/reader/justified-text-entry.ts
+  // packages/core/src/reader/justified-text-entry.ts
   installReadAnyJustifiedText(globalThis);
 })();
 
@@ -4540,11 +4540,12 @@ html, body {
       const segments = await getSectionTTSSegmentsFromBook(sectionIndex, count);
       postToRN('sectionTTSSegments', { requestId: requestId || null, segments });
     };
-    window.doGetSectionTexts = async function (maxIndex, requestId) {
+    window.doGetSectionTexts = async function (minIndex, maxIndex, requestId) {
       try {
         const sections = currentBook && Array.isArray(currentBook.sections) ? currentBook.sections : [];
         const results = [];
-        const limit = Math.min(sections.length - 1, Math.max(0, Number(maxIndex) || 0), 199);
+        const start = Math.min(sections.length - 1, Math.max(0, Number(minIndex) || 0));
+        const limit = Math.min(sections.length - 1, Math.max(start, Number(maxIndex) || 0));
         const tocLabelMap = new Map();
         const tocFilenameMap = new Map();
         const normalizeHrefPath = function (href) {
@@ -4564,7 +4565,7 @@ html, body {
             if (item && Array.isArray(item.subitems)) collectToc(item.subitems);
           }
         })(currentBook && currentBook.toc);
-        for (let index = 0; index <= limit; index++) {
+        for (let index = start; index <= limit; index++) {
           const section = sections[index];
           if (!section || typeof section.createDocument !== 'function') continue;
           try {
