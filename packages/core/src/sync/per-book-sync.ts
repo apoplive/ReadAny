@@ -1091,7 +1091,8 @@ export async function runPerBookSync(
       filesUploadFailed += dictionaryResult.failed;
       console.log(
         `[PerBookSync] Dictionaries: uploaded=${dictionaryResult.uploaded}, ` +
-          `downloaded=${dictionaryResult.downloaded}, failed=${dictionaryResult.failed}`,
+          `downloaded=${dictionaryResult.downloaded}, skipped=${dictionaryResult.skipped}, ` +
+          `failed=${dictionaryResult.failed}`,
       );
     } catch (e) {
       console.warn("[PerBookSync] Dictionary sync failed (non-fatal):", e);

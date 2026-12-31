@@ -35,6 +35,7 @@ import { getCachedMobileWebSession, requestMobileWebSession } from "./mobile-web
 /** Simple KV storage keys tracking (SecureStore doesn't have getAllKeys) */
 const KV_KEYS_INDEX = "__readany_kv_keys__";
 const SQLITE_OPERATION_QUEUES = new Map<string, Promise<void>>();
+const MAX_XHR_RESPONSE_BYTES = 64 * 1024 * 1024;
 
 function getSafEntryName(uri: string): string {
   const clean = uri.split(/[?#]/)[0].replace(/\\/g, "/");
@@ -431,6 +432,19 @@ export class ExpoPlatformService implements IPlatformService {
       let didTimeout = false;
       let didNetworkError = false;
 
+      const rejectOversizedResponse = (): boolean => {
+        const contentLengthHeader = xhr.getResponseHeader("content-length");
+        if (!contentLengthHeader) return false;
+        const contentLength = Number(contentLengthHeader);
+        if (!Number.isFinite(contentLength) || contentLength <= MAX_XHR_RESPONSE_BYTES) {
+          return false;
+        }
+        settled = true;
+        xhr.abort();
+        reject(new Error(`XHR response too large (${contentLength} bytes): ${method} ${url}`));
+        return true;
+      };
+
       xhr.open(method, url, true);
       xhr.responseType = responseType;
       xhr.timeout = timeoutMs;
@@ -537,7 +551,13 @@ export class ExpoPlatformService implements IPlatformService {
         }
       };
 
-      xhr.onreadystatechange = finalizeResponse;
+      xhr.onreadystatechange = () => {
+        if (settled) return;
+        if (xhr.readyState === XMLHttpRequest.HEADERS_RECEIVED && rejectOversizedResponse()) {
+          return;
+        }
+        finalizeResponse();
+      };
       xhr.onload = finalizeResponse;
       xhr.onloadend = finalizeResponse;
 

@@ -19,6 +19,8 @@ import { getPlatformService } from "./platform";
 
 const DICTIONARY_DIR = "dictionaries";
 const REMOTE_DICTIONARY_DIR = "/readany/sync/dictionaries";
+const MAX_MOBILE_DICTIONARY_PACK_BYTES = 16 * 1024 * 1024;
+const OVERSIZED_DICTIONARY_SYNC_KEY = "dictionary_sync_oversized_v1";
 const packCache = new Map<string, DictionaryEntry[]>();
 const lookupCache = new Map<string, DictionaryLookupResult | null>();
 let glossaryCache: Promise<Map<string, string>> | null = null;
@@ -326,9 +328,23 @@ function parseSyncedDictionaryPack(bytes: Uint8Array, expectedId: string): Dicti
 export async function syncDictionaryPacks(
   backend: ISyncBackend,
   options: DictionarySyncOptions = {},
-): Promise<{ uploaded: number; downloaded: number; failed: number }> {
+): Promise<{ uploaded: number; downloaded: number; skipped: number; failed: number }> {
   const platform = getPlatformService();
   const directory = await getDictionaryDir();
+  let ignoredOversized = new Map<string, number>();
+  if (platform.isMobile) {
+    try {
+      const stored = await platform.kvGetItem(OVERSIZED_DICTIONARY_SYNC_KEY);
+      const parsed = stored ? (JSON.parse(stored) as Record<string, unknown>) : {};
+      ignoredOversized = new Map(
+        Object.entries(parsed).filter(
+          (entry): entry is [string, number] => typeof entry[1] === "number",
+        ),
+      );
+    } catch {
+      // A malformed cache only causes a one-time retry.
+    }
+  }
   let remoteFiles: RemoteFile[] = [];
   try {
     remoteFiles = (await backend.listDir(REMOTE_DICTIONARY_DIR)).filter(isRemoteDictionaryPack);
@@ -340,7 +356,9 @@ export async function syncDictionaryPacks(
   );
   let uploaded = 0;
   let downloaded = 0;
+  let skipped = 0;
   let failed = 0;
+  let ignoredStateChanged = false;
 
   if (!options.receiveOnly) {
     for (const dictionary of useDictionaryStore.getState().dictionaries) {
@@ -372,6 +390,18 @@ export async function syncDictionaryPacks(
     if (!id || useDictionaryStore.getState().dictionaries.some((item) => item.id === id)) {
       continue;
     }
+    if (platform.isMobile && file.size > MAX_MOBILE_DICTIONARY_PACK_BYTES) {
+      skipped++;
+      if (ignoredOversized.get(id) !== file.size) {
+        ignoredOversized.set(id, file.size);
+        ignoredStateChanged = true;
+        console.warn(
+          `[DictionarySync] Skipped oversized dictionary ${file.name} on mobile (${file.size} bytes)`,
+        );
+      }
+      continue;
+    }
+    if (ignoredOversized.delete(id)) ignoredStateChanged = true;
     try {
       const bytes = await backend.get(`${REMOTE_DICTIONARY_DIR}/${file.name}`);
       const pack = parseSyncedDictionaryPack(bytes, id);
@@ -386,8 +416,18 @@ export async function syncDictionaryPacks(
       console.warn(`[DictionarySync] Failed to download ${file.name}:`, error);
     }
   }
+  if (ignoredStateChanged) {
+    try {
+      await platform.kvSetItem(
+        OVERSIZED_DICTIONARY_SYNC_KEY,
+        JSON.stringify(Object.fromEntries(ignoredOversized)),
+      );
+    } catch {
+      // The dictionary was still skipped safely; only the warning can repeat.
+    }
+  }
   clearLookupCache();
-  return { uploaded, downloaded, failed };
+  return { uploaded, downloaded, skipped, failed };
 }
 
 export async function removeInstalledDictionary(id: string): Promise<void> {
