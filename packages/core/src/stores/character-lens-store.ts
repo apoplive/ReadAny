@@ -1,8 +1,18 @@
 import { create } from "zustand";
+import {
+  buildVisibleCharacterLensProfiles,
+  createCharacterLensKnowledge,
+  isCharacterKnowledgeForBookVersion,
+  replaceCharacterAnalysisRange,
+} from "../services/character-lens-knowledge";
 import type {
+  CharacterAnalysisBatch,
+  CharacterAnalysisRun,
   CharacterAppearance,
   CharacterLensBookState,
+  CharacterLensKnowledge,
   CharacterLensProfile,
+  CharacterReadingPosition,
 } from "../types/character-lens";
 import { withPersist } from "./persist";
 
@@ -22,6 +32,14 @@ export interface CharacterLensStoreState {
   setBookEnabled: (bookId: string, enabled: boolean) => void;
   isEnabledForBook: (bookId: string) => boolean;
   getBookProfiles: (bookId: string) => CharacterLensProfile[];
+  getVisibleProfiles: (
+    bookId: string,
+    position: CharacterReadingPosition,
+    chapterTitleForIndex?: (sectionIndex: number) => string,
+  ) => CharacterLensProfile[];
+  getKnowledge: (bookId: string, bookVersion: string) => CharacterLensKnowledge;
+  applyAnalysisBatch: (bookId: string, batch: CharacterAnalysisBatch) => void;
+  saveAnalysisRun: (bookId: string, run: CharacterAnalysisRun) => void;
   upsertCharacters: (bookId: string, characters: CharacterLensUpsert[]) => void;
   markSectionScanned: (bookId: string, sectionIndex: number) => void;
   clearSectionScanned: (bookId: string, sectionIndex: number) => void;
@@ -33,7 +51,7 @@ function emptyBookState(): CharacterLensBookState {
   return { profiles: {}, scannedSections: {} };
 }
 
-const CHARACTER_LENS_SCAN_CACHE_VERSION = 3;
+const CHARACTER_LENS_SCAN_CACHE_VERSION = 4;
 
 export const useCharacterLensStore = create<CharacterLensStoreState>()(
   withPersist<CharacterLensStoreState>(
@@ -59,6 +77,74 @@ export const useCharacterLensStore = create<CharacterLensStoreState>()(
         Object.values(get().books[bookId]?.profiles ?? {}).sort((a, b) =>
           a.name.localeCompare(b.name),
         ),
+      getVisibleProfiles: (bookId, position, chapterTitleForIndex) => {
+        const book = get().books[bookId];
+        if (isCharacterKnowledgeForBookVersion(book?.knowledge, bookId, position.bookVersion)) {
+          return buildVisibleCharacterLensProfiles(book.knowledge, position, chapterTitleForIndex);
+        }
+        return Object.values(book?.profiles ?? {}).sort((a, b) => a.name.localeCompare(b.name));
+      },
+      getKnowledge: (bookId, bookVersion) => {
+        const current = get().books[bookId]?.knowledge;
+        if (isCharacterKnowledgeForBookVersion(current, bookId, bookVersion)) {
+          return current;
+        }
+        const knowledge = createCharacterLensKnowledge(bookId, bookVersion);
+        set((state) => {
+          const book = state.books[bookId] ?? emptyBookState();
+          return {
+            books: {
+              ...state.books,
+              [bookId]: { ...book, knowledge },
+            },
+          };
+        });
+        return knowledge;
+      },
+      applyAnalysisBatch: (bookId, batch) =>
+        set((state) => {
+          const current = state.books[bookId] ?? emptyBookState();
+          const knowledge = isCharacterKnowledgeForBookVersion(
+            current.knowledge,
+            bookId,
+            batch.bookVersion,
+          )
+            ? current.knowledge
+            : createCharacterLensKnowledge(bookId, batch.bookVersion);
+          return {
+            books: {
+              ...state.books,
+              [bookId]: {
+                ...current,
+                knowledge: replaceCharacterAnalysisRange(knowledge, batch),
+              },
+            },
+          };
+        }),
+      saveAnalysisRun: (bookId, run) =>
+        set((state) => {
+          const current = state.books[bookId] ?? emptyBookState();
+          const knowledge = isCharacterKnowledgeForBookVersion(
+            current.knowledge,
+            bookId,
+            run.bookVersion,
+          )
+            ? current.knowledge
+            : createCharacterLensKnowledge(bookId, run.bookVersion);
+          return {
+            books: {
+              ...state.books,
+              [bookId]: {
+                ...current,
+                knowledge: {
+                  ...knowledge,
+                  runs: { ...knowledge.runs, [run.id]: run },
+                  updatedAt: run.updatedAt,
+                },
+              },
+            },
+          };
+        }),
       upsertCharacters: (bookId, characters) =>
         set((state) => {
           const current = state.books[bookId] ?? emptyBookState();
@@ -137,7 +223,7 @@ export const useCharacterLensStore = create<CharacterLensStoreState>()(
         books: Object.fromEntries(
           Object.entries(persisted.books ?? {}).map(([bookId, book]) => [
             bookId,
-            { ...book, scannedSections: {} },
+            { ...book, scannedSections: {}, knowledge: book.knowledge },
           ]),
         ),
       };

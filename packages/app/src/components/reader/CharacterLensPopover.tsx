@@ -2,13 +2,22 @@ import {
   getCharacterNameTerms,
   isCharacterAppearanceVerified,
 } from "@readany/core/services/character-lens-service";
-import type { CharacterLensProfile } from "@readany/core/types";
+import type {
+  CharacterAppearance,
+  CharacterLensCardClue,
+  CharacterLensCardDetails,
+  CharacterLensCardSummary,
+  CharacterLensProfile,
+} from "@readany/core/types";
 import { MapPin, UserRound, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 interface CharacterLensPopoverProps {
   profile: CharacterLensProfile;
+  summary?: CharacterLensCardSummary;
+  details?: CharacterLensCardDetails;
   position: { x: number; y: number };
+  onNavigate?: (appearance: CharacterAppearance) => void;
   onClose: () => void;
 }
 
@@ -48,10 +57,40 @@ function HighlightedExcerpt({ profile, text }: { profile: CharacterLensProfile; 
   );
 }
 
-export function CharacterLensPopover({ profile, position, onClose }: CharacterLensPopoverProps) {
+function ClueRows({ clues }: { clues: CharacterLensCardClue[] }) {
+  return (
+    <div className="space-y-1.5">
+      {clues.map((clue) => (
+        <p
+          key={clue.id}
+          className="line-clamp-2 text-xs leading-5 text-muted-foreground"
+          title={clue.excerpt}
+        >
+          第 {clue.sectionIndex + 1} 章 · {clue.text}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+export function CharacterLensPopover({
+  profile,
+  summary,
+  details,
+  position,
+  onNavigate,
+  onClose,
+}: CharacterLensPopoverProps) {
   const { t } = useTranslation();
   const appearances = profile.appearances.filter((appearance) =>
     isCharacterAppearanceVerified(profile, appearance),
+  );
+  const hasDetails = Boolean(
+    details &&
+      (details.aliases.length > 0 ||
+        details.identityClues.length > 0 ||
+        details.relationClues.length > 0 ||
+        details.historyClues.length > 0),
   );
   return (
     <div
@@ -79,47 +118,120 @@ export function CharacterLensPopover({ profile, position, onClose }: CharacterLe
         </button>
       </div>
       <div className="max-h-80 overflow-y-auto px-4 py-3">
-        <p className="whitespace-pre-wrap text-sm leading-6 text-foreground">
-          {profile.identity || t("characterLens.noIdentity", "AI 尚未生成身份说明")}
-        </p>
-        <div className="mt-4 border-t border-border/70 pt-3">
-          <div className="mb-2 text-xs font-medium text-muted-foreground">
-            {t("characterLens.appearances", "出现片段")}
+        {summary ? (
+          <div className="space-y-2 border-b border-border/70 pb-3">
+            <p className="text-sm font-medium text-foreground">{summary.resolutionLine}</p>
+            {summary.identityLine && (
+              <p className="line-clamp-2 text-xs leading-5 text-muted-foreground">
+                {summary.identityLine}
+              </p>
+            )}
+            {summary.relationLine && (
+              <p className="line-clamp-2 text-xs leading-5 text-muted-foreground">
+                {summary.relationLine}
+              </p>
+            )}
+            {summary.candidates.length > 0 && summary.status !== "confirmed" && (
+              <p className="text-xs text-muted-foreground">
+                {summary.candidates.map((candidate) => candidate.name).join(" / ")}
+              </p>
+            )}
+            {summary.oldClues.slice(0, 2).map((clue) => (
+              <p
+                key={clue.id}
+                className="line-clamp-2 text-xs leading-5 text-muted-foreground"
+                title={clue.excerpt}
+              >
+                {clue.text}
+              </p>
+            ))}
           </div>
-          {appearances.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
-              {t("characterLens.noAppearances", "暂无出现记录")}
-            </p>
-          ) : (
-            <div className="space-y-2">
-              {appearances.map((appearance) => (
-                <div
-                  key={appearance.chapterIndex}
-                  className="flex w-full items-start gap-2 px-1 py-1 text-left"
-                >
-                  <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
-                  <div className="min-w-0">
-                    <div className="text-[10px] text-muted-foreground">
-                      {getChapterLabel(
-                        appearance.chapterTitle,
-                        t("characterLens.chapter", "第 {{index}} 章", {
-                          index: appearance.chapterIndex + 1,
-                        }),
-                      )}
-                    </div>
-                    <p className="text-xs leading-5 text-foreground">
-                      {appearance.excerpt ? (
-                        <HighlightedExcerpt profile={profile} text={appearance.excerpt} />
-                      ) : (
-                        appearance.chapterTitle
-                      )}
-                    </p>
+        ) : null}
+        <details className="pt-3" open={!summary}>
+          <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
+            {t("characterLens.details", "人物详情")}
+          </summary>
+          {details && hasDetails ? (
+            <div className="mt-3 space-y-3">
+              {(details.aliases.length > 0 || details.identityClues.length > 0) && (
+                <div>
+                  <div className="mb-1.5 text-[11px] font-medium text-muted-foreground">
+                    {t("characterLens.identityAndAliases", "身份与别名")}
                   </div>
+                  {details.aliases.length > 0 && (
+                    <p className="mb-1 text-xs leading-5 text-foreground">
+                      {details.aliases.join(" · ")}
+                    </p>
+                  )}
+                  <ClueRows clues={details.identityClues} />
                 </div>
-              ))}
+              )}
+              {details.relationClues.length > 0 && (
+                <div>
+                  <div className="mb-1.5 text-[11px] font-medium text-muted-foreground">
+                    {t("characterLens.relations", "关系")}
+                  </div>
+                  <ClueRows clues={details.relationClues} />
+                </div>
+              )}
+              {details.historyClues.length > 0 && (
+                <details>
+                  <summary className="cursor-pointer text-[11px] font-medium text-muted-foreground">
+                    {t("characterLens.history", "历史说法与更正")}
+                  </summary>
+                  <div className="mt-2">
+                    <ClueRows clues={details.historyClues} />
+                  </div>
+                </details>
+              )}
             </div>
+          ) : (
+            <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-foreground">
+              {profile.identity || t("characterLens.noIdentity", "AI 尚未生成身份说明")}
+            </p>
           )}
-        </div>
+          <div className="mt-4 border-t border-border/70 pt-3">
+            <div className="mb-2 text-xs font-medium text-muted-foreground">
+              {t("characterLens.appearances", "出现片段")}
+            </div>
+            {appearances.length === 0 ? (
+              <p className="text-xs text-muted-foreground">
+                {t("characterLens.noAppearances", "暂无出现记录")}
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {appearances.map((appearance) => (
+                  <button
+                    key={`${appearance.chapterIndex}-${appearance.mentionId ?? appearance.cfi ?? appearance.chapterTitle}`}
+                    type="button"
+                    className="flex w-full items-start gap-2 rounded-md px-1 py-1 text-left hover:bg-muted"
+                    disabled={!onNavigate}
+                    onClick={() => onNavigate?.(appearance)}
+                  >
+                    <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
+                    <div className="min-w-0">
+                      <div className="text-[10px] text-muted-foreground">
+                        {getChapterLabel(
+                          appearance.chapterTitle,
+                          t("characterLens.chapter", "第 {{index}} 章", {
+                            index: appearance.chapterIndex + 1,
+                          }),
+                        )}
+                      </div>
+                      <p className="text-xs leading-5 text-foreground">
+                        {appearance.excerpt ? (
+                          <HighlightedExcerpt profile={profile} text={appearance.excerpt} />
+                        ) : (
+                          appearance.chapterTitle
+                        )}
+                      </p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </details>
       </div>
     </div>
   );

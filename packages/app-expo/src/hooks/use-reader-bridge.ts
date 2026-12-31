@@ -95,7 +95,10 @@ export interface ReaderBridgeCallbacks {
   onToggleBookmark?: () => void;
   onBookmarkPull?: (detail: BookmarkPullEvent) => void;
   onWordLensLookup?: (word: string) => void;
-  onCharacterLensLookup?: (name: string) => void;
+  onCharacterLensLookup?: (
+    name: string,
+    target?: { personaId?: string; mentionId?: string },
+  ) => void;
 }
 
 export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
@@ -718,10 +721,9 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
     `);
   }, []);
 
-  const setWordLensGlossary = useCallback(
-    (glossary: Record<string, string>, level: string) => {
-      const glossaryJson = JSON.stringify(glossary);
-      webViewRef.current?.injectJavaScript(`
+  const setWordLensGlossary = useCallback((glossary: Record<string, string>, level: string) => {
+    const glossaryJson = JSON.stringify(glossary);
+    webViewRef.current?.injectJavaScript(`
         (function() {
           try {
             if (window.setWordLensGlossary) {
@@ -731,9 +733,7 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
         })();
         true;
       `);
-    },
-    [],
-  );
+  }, []);
 
   const removeWordLens = useCallback(() => {
     webViewRef.current?.injectJavaScript(`
@@ -747,13 +747,26 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
   }, []);
 
   const setCharacterLensProfiles = useCallback(
-    (profiles: Array<{ name: string; aliases: string[]; identity: string }>) => {
+    (
+      profiles: Array<{ name: string; aliases: string[]; identity: string; personaId?: string }>,
+      mentions: Array<{
+        mentionId: string;
+        text: string;
+        personaId: string;
+        name: string;
+        identity?: string;
+        sectionIndex: number;
+        startOffset: number;
+        endOffset: number;
+      }> = [],
+    ) => {
       const profilesJson = JSON.stringify(profiles);
+      const mentionsJson = JSON.stringify(mentions);
       webViewRef.current?.injectJavaScript(`
         (function() {
           try {
             if (window.setCharacterLensProfiles) {
-              window.setCharacterLensProfiles(${JSON.stringify(profilesJson)});
+              window.setCharacterLensProfiles(${JSON.stringify(profilesJson)}, ${JSON.stringify(mentionsJson)});
             }
           } catch(e) { console.error('[WebView] setCharacterLensProfiles error:', e); }
         })();
@@ -891,7 +904,12 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
           if (msg.word) cb.onWordLensLookup?.(String(msg.word));
           break;
         case "characterLensLookup":
-          if (msg.name) cb.onCharacterLensLookup?.(String(msg.name));
+          if (msg.name) {
+            cb.onCharacterLensLookup?.(String(msg.name), {
+              personaId: msg.personaId ? String(msg.personaId) : undefined,
+              mentionId: msg.mentionId ? String(msg.mentionId) : undefined,
+            });
+          }
           break;
         case "sectionTexts":
           {

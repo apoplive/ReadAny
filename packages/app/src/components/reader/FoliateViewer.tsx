@@ -6,7 +6,9 @@ import { usePagination } from "@/hooks/reader/usePagination";
 import { readingContextService } from "@/lib/ai/reading-context-service";
 import {
   type CharacterLensAnchor,
+  type CharacterLensLookupTarget,
   injectCharacterLensAnnotationsAsync,
+  injectCharacterMentionAnnotationsAsync,
   installCharacterLensClickHandler,
   removeCharacterLensAnnotations,
 } from "@/lib/character/character-lens-injector";
@@ -877,6 +879,7 @@ export interface FoliateViewerHandle {
 
 interface FoliateViewerProps {
   bookKey: string;
+  characterBookVersion?: string;
   bookDoc: BookDoc;
   format: BookFormat;
   viewSettings: ViewSettings;
@@ -892,7 +895,11 @@ interface FoliateViewerProps {
   onToggleToc?: () => void;
   onToggleChat?: () => void;
   onLookupWord?: (word: string, anchor?: WordLensAnchor) => void;
-  onLookupCharacter?: (name: string, anchor?: CharacterLensAnchor) => void;
+  onLookupCharacter?: (
+    name: string,
+    anchor?: CharacterLensAnchor,
+    target?: CharacterLensLookupTarget,
+  ) => void;
   onCharacterLensStatus?: (status: CharacterLensAnalysisStatus) => void;
 }
 
@@ -925,6 +932,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
   function FoliateViewer(
     {
       bookKey,
+      characterBookVersion = bookKey,
       bookDoc,
       format,
       viewSettings,
@@ -961,7 +969,9 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
     const onCharacterLensStatusRef = useRef(onCharacterLensStatus);
     onCharacterLensStatusRef.current = onCharacterLensStatus;
     const characterAnalysisInFlightRef = useRef(new Set<number>());
-    const analyzeCurrentCharacterLensRef = useRef<((force?: boolean) => Promise<void>) | null>(null);
+    const analyzeCurrentCharacterLensRef = useRef<((force?: boolean) => Promise<void>) | null>(
+      null,
+    );
     const wordLensTasksRef = useRef(new Map<Document, () => void>());
     const characterLensTasksRef = useRef(new Map<Document, () => void>());
     const characterLensPreloadCancelsRef = useRef<Array<() => void>>([]);
@@ -1044,13 +1054,59 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
     );
 
     const refreshCharacterLensDoc = useCallback(
-      async (doc: Document): Promise<number> => {
-        installCharacterLensClickHandler(doc, (name, anchor) =>
-          onLookupCharacterRef.current?.(name, mapWordLensAnchorToWindow(doc, anchor)),
+      async (doc: Document, sectionIndex = 0): Promise<number> => {
+        installCharacterLensClickHandler(doc, (name, anchor, target) =>
+          onLookupCharacterRef.current?.(name, mapWordLensAnchorToWindow(doc, anchor), target),
         );
         const { useCharacterLensStore } = await import("@readany/core/stores/character-lens-store");
         const store = useCharacterLensStore.getState();
-        const profiles = store.getBookProfiles(bookKey);
+        const position = {
+          bookVersion: characterBookVersion,
+          sectionIndex,
+          chapterCompleted: true,
+        } as const;
+        const knowledge = store.books[bookKey]?.knowledge;
+        if (knowledge?.bookVersion === characterBookVersion) {
+          const { getVisibleCharacterLensView } = await import(
+            "@readany/core/services/character-lens-knowledge"
+          );
+          const view = getVisibleCharacterLensView(knowledge, position);
+          const profiles = store.getVisibleProfiles(bookKey, position);
+          const profilesById = new Map(
+            profiles
+              .filter((profile) => profile.personaId)
+              .map((profile) => [profile.personaId!, profile]),
+          );
+          const annotations = view.mentions
+            .filter(
+              (mention) =>
+                mention.resolution.status === "confirmed" && mention.resolution.personaId,
+            )
+            .flatMap((mention) => {
+              const personaId = mention.resolution.personaId!;
+              const profile = profilesById.get(personaId);
+              if (!profile) return [];
+              const blockStart = mention.anchor.startOffset;
+              return [
+                {
+                  mentionId: mention.id,
+                  text: mention.text,
+                  personaId,
+                  name: profile.name,
+                  identity: profile.identity,
+                  startOffset: blockStart,
+                  endOffset: mention.anchor.endOffset,
+                },
+              ];
+            });
+          return injectCharacterMentionAnnotationsAsync(
+            doc,
+            annotations,
+            300,
+            () => !doc.defaultView || !doc.body?.isConnected,
+          );
+        }
+        const profiles = store.getVisibleProfiles(bookKey, position);
         if (!profiles.length) {
           removeCharacterLensAnnotations(doc);
           return 0;
@@ -1062,7 +1118,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           () => !doc.defaultView || !doc.body?.isConnected,
         );
       },
-      [bookKey],
+      [bookKey, characterBookVersion],
     );
 
     const applyPdfPageThemeFilter = useCallback(
@@ -2484,18 +2540,6 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           })),
         );
         store.upsertCharacters(bookKey, updatedProfiles);
-        const { saveCharacterLensNote } = await import("@readany/core/services/lens-note-service");
-        await Promise.all(
-          store.getBookProfiles(bookKey).map((profile) =>
-            saveCharacterLensNote({
-              bookId: bookKey,
-              profile,
-              chapterTitle: profile.appearances[0]?.chapterTitle,
-            }),
-          ),
-        );
-        const { useAnnotationStore } = await import("@/stores/annotation-store");
-        await useAnnotationStore.getState().loadAnnotations(bookKey);
         console.log("[CharacterLens] Backfilled appearance excerpts", {
           bookKey,
           sectionIndex,
@@ -2515,12 +2559,16 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         }
         await backfillCharacterAppearanceExcerpts(doc, sectionIndex);
         if (!force && store.isSectionScanned(bookKey, sectionIndex)) {
-          const annotationCount = await refreshCharacterLensDoc(doc);
+          const annotationCount = await refreshCharacterLensDoc(doc, sectionIndex);
           onCharacterLensStatusRef.current?.({
             phase: "complete",
             sectionIndex,
             progress: 100,
-            characterCount: store.getBookProfiles(bookKey).length,
+            characterCount: store.getVisibleProfiles(bookKey, {
+              bookVersion: characterBookVersion,
+              sectionIndex,
+              chapterCompleted: true,
+            }).length,
             annotationCount,
           });
           return;
@@ -2532,152 +2580,122 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           }
         }
         characterAnalysisInFlightRef.current.add(sectionIndex);
+        const analysisRunId = `character-run-${sectionIndex}-${Date.now()}`;
+        store.saveAnalysisRun(bookKey, {
+          id: analysisRunId,
+          bookId: bookKey,
+          bookVersion: characterBookVersion,
+          range: { sectionIndex },
+          configVersion: "character-lens-v2",
+          status: "running",
+          startedAt: Date.now(),
+          updatedAt: Date.now(),
+        });
 
         try {
-          await refreshCharacterLensDoc(doc);
+          await refreshCharacterLensDoc(doc, sectionIndex);
           onCharacterLensStatusRef.current?.({
             phase: "analyzing",
             sectionIndex,
             progress: 15,
           });
-          const chapterText = (doc.body?.innerText || doc.body?.textContent || "").trim();
-          if (chapterText.length < 40) {
+          const chapterText = doc.body?.textContent || "";
+          if (chapterText.trim().length < 40) {
+            store.saveAnalysisRun(bookKey, {
+              id: analysisRunId,
+              bookId: bookKey,
+              bookVersion: characterBookVersion,
+              range: { sectionIndex },
+              configVersion: "character-lens-v2",
+              status: "failed",
+              failureReason: "正文为空或内容不足",
+              finishedAt: Date.now(),
+              updatedAt: Date.now(),
+            });
             onCharacterLensStatusRef.current?.({
-              phase: "complete",
+              phase: "error",
               sectionIndex,
               progress: 100,
-              characterCount: store.getBookProfiles(bookKey).length,
+              characterCount: store.getVisibleProfiles(bookKey, {
+                bookVersion: characterBookVersion,
+                sectionIndex,
+                chapterCompleted: true,
+              }).length,
               annotationCount: 0,
+              error: "正文为空或内容不足",
             });
             return;
           }
           const { useSettingsStore } = await import("@/stores/settings-store");
           const aiConfig = useSettingsStore.getState().aiConfig;
-          const {
-            analyzeCharactersWithAI,
-            detectCharactersWithVectorIndex,
-            findCharacterAppearances,
-            findCharacterNameMatch,
-            mergeCharacterDetections,
-          } = await import("@readany/core/services/character-lens-service");
-          const { saveCharacterLensNote: saveCharacterNote } = await import(
+          const { analyzeCharacterKnowledgeWithAI } = await import(
+            "@readany/core/services/character-lens-knowledge-ai"
+          );
+          const { buildCharacterLensChapterDigest } = await import(
+            "@readany/core/services/character-lens-knowledge"
+          );
+          const { saveCharacterLensChapterNote } = await import(
             "@readany/core/services/lens-note-service"
           );
 
           const chapterTitle = getChapterTitleForIndex(sectionIndex);
-          const titleForIndex = getChapterTitleForIndex;
-
-          const knownProfiles = store.getBookProfiles(bookKey);
-          const vectorDetections = await detectCharactersWithVectorIndex({
+          const knowledge = store.getKnowledge(bookKey, characterBookVersion);
+          const batch = await analyzeCharacterKnowledgeWithAI({
+            aiConfig,
             bookId: bookKey,
+            bookVersion: characterBookVersion,
             sectionIndex,
             chapterText,
-            knownProfiles,
-          });
-          const aiDetections = await analyzeCharactersWithAI(aiConfig, {
-            bookTitle:
-              typeof bookDoc.metadata.title === "string"
-                ? bookDoc.metadata.title
-                : Object.values(bookDoc.metadata.title)[0] || bookKey,
-            chapterIndex: sectionIndex,
             chapterTitle,
-            chapterText,
-            knownProfiles,
-            chapterTitles: Array.from({ length: sectionIndex + 1 }, (_, index) => ({
-              index,
-              title: titleForIndex(index),
-            })),
+            knownKnowledge: knowledge,
           });
-          const detections = mergeCharacterDetections(vectorDetections ?? [], aiDetections);
-          const analysisSource = vectorDetections === null ? "chapter-ai" : "vector+ai";
           onCharacterLensStatusRef.current?.({
             phase: "analyzing",
             sectionIndex,
             progress: 72,
           });
-
-          if (detections.length) {
-            const sectionTexts: Array<{ index: number; title: string; text: string }> = [];
-            const sectionDocuments = new Map<number, Document>();
-            const sections = bookDoc.sections ?? [];
-            for (let index = 0; index <= sectionIndex && index < sections.length; index++) {
-              try {
-                const sectionDoc =
-                  index === sectionIndex ? doc : await sections[index].createDocument();
-                sectionDocuments.set(index, sectionDoc);
-                sectionTexts.push({
-                  index,
-                  title: titleForIndex(index),
-                  text: (sectionDoc.body?.textContent || "").slice(0, 100000),
-                });
-              } catch {
-                // Skip unreadable sections while locating appearances.
-              }
-            }
-            store.upsertCharacters(
-              bookKey,
-              detections.map((detection) => ({
-                ...detection,
-                appearances: findCharacterAppearances(detection, sectionTexts, sectionIndex).map(
-                  (appearance) => {
-                    const sectionDoc = sectionDocuments.get(appearance.chapterIndex);
-                    const view = viewRef.current;
-                    if (!sectionDoc?.body || !view) return appearance;
-                    const walker = sectionDoc.createTreeWalker(
-                      sectionDoc.body,
-                      NodeFilter.SHOW_TEXT,
-                    );
-                    while (walker.nextNode()) {
-                      const node = walker.currentNode as Text;
-                      const match = findCharacterNameMatch(detection, node.nodeValue || "");
-                      if (!match) continue;
-                      try {
-                        const range = sectionDoc.createRange();
-                        range.setStart(node, match.start);
-                        range.setEnd(node, match.end);
-                        const cfi = view.getCFI(appearance.chapterIndex, range);
-                        if (cfi) return { ...appearance, cfi };
-                      } catch {
-                        return appearance;
-                      }
-                      break;
-                    }
-                    return appearance;
-                  },
-                ),
-              })),
-            );
-            const profiles = store.getBookProfiles(bookKey);
-            await Promise.all(
-              detections.map((detection) => {
-                const profile = profiles.find(
-                  (item) => item.name.toLocaleLowerCase() === detection.name.toLocaleLowerCase(),
-                );
-                return profile
-                  ? saveCharacterNote({
-                      bookId: bookKey,
-                      profile,
-                      chapterTitle: profile.appearances[0]?.chapterTitle,
-                    })
-                  : null;
-              }),
-            );
-            const { useAnnotationStore } = await import("@/stores/annotation-store");
-            await useAnnotationStore.getState().loadAnnotations(bookKey);
-          }
+          store.applyAnalysisBatch(bookKey, batch);
+          const digest = buildCharacterLensChapterDigest(
+            store.getKnowledge(bookKey, characterBookVersion),
+            {
+              bookVersion: characterBookVersion,
+              sectionIndex,
+              chapterCompleted: true,
+            },
+            sectionIndex,
+            chapterTitle,
+          );
+          await saveCharacterLensChapterNote({ bookId: bookKey, digest });
+          const { useAnnotationStore } = await import("@/stores/annotation-store");
+          await useAnnotationStore.getState().loadAnnotations(bookKey);
           onCharacterLensStatusRef.current?.({
             phase: "analyzing",
             sectionIndex,
             progress: 90,
           });
           store.markSectionScanned(bookKey, sectionIndex);
-          const annotationCount = await refreshCharacterLensDoc(doc);
-          const characterCount = store.getBookProfiles(bookKey).length;
+          store.saveAnalysisRun(bookKey, {
+            id: analysisRunId,
+            bookId: bookKey,
+            bookVersion: characterBookVersion,
+            range: { sectionIndex },
+            configVersion: "character-lens-v2",
+            status: "succeeded",
+            resultBatchId: batch.id,
+            finishedAt: Date.now(),
+            updatedAt: Date.now(),
+          });
+          const annotationCount = await refreshCharacterLensDoc(doc, sectionIndex);
+          const characterCount = store.getVisibleProfiles(bookKey, {
+            bookVersion: characterBookVersion,
+            sectionIndex,
+            chapterCompleted: true,
+          }).length;
           console.log("[CharacterLens] Analysis complete", {
             bookKey,
             sectionIndex,
-            source: analysisSource,
-            detected: detections.length,
+            source: "knowledge-v2",
+            detected: batch.personas.length,
             characters: characterCount,
             annotations: annotationCount,
           });
@@ -2690,6 +2708,17 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           });
         } catch (error) {
           console.warn("[CharacterLens] Analysis failed:", error);
+          store.saveAnalysisRun(bookKey, {
+            id: analysisRunId,
+            bookId: bookKey,
+            bookVersion: characterBookVersion,
+            range: { sectionIndex },
+            configVersion: "character-lens-v2",
+            status: "failed",
+            failureReason: error instanceof Error ? error.message : "人物分析失败",
+            finishedAt: Date.now(),
+            updatedAt: Date.now(),
+          });
           onCharacterLensStatusRef.current?.({
             phase: "error",
             sectionIndex,
@@ -2727,21 +2756,24 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           const targetIndex = sectionIndex + offset;
           const section = sections[targetIndex];
           if (!section || typeof section.createDocument !== "function") continue;
-          const cancel = scheduleIdleTask(async () => {
-            const { useCharacterLensStore } = await import(
-              "@readany/core/stores/character-lens-store"
-            );
-            const store = useCharacterLensStore.getState();
-            if (
-              !store.isEnabledForBook(bookKey) ||
-              store.isSectionScanned(bookKey, targetIndex) ||
-              characterAnalysisInFlightRef.current.has(targetIndex)
-            ) {
-              return;
-            }
-            const preloadDoc = await section.createDocument();
-            await analyzeCharacterLensDoc(preloadDoc, targetIndex);
-          }, 1500 + offset * 100);
+          const cancel = scheduleIdleTask(
+            async () => {
+              const { useCharacterLensStore } = await import(
+                "@readany/core/stores/character-lens-store"
+              );
+              const store = useCharacterLensStore.getState();
+              if (
+                !store.isEnabledForBook(bookKey) ||
+                store.isSectionScanned(bookKey, targetIndex) ||
+                characterAnalysisInFlightRef.current.has(targetIndex)
+              ) {
+                return;
+              }
+              const preloadDoc = await section.createDocument();
+              await analyzeCharacterLensDoc(preloadDoc, targetIndex);
+            },
+            1500 + offset * 100,
+          );
           characterLensPreloadCancelsRef.current.push(cancel);
         }
       },
@@ -2839,7 +2871,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
 
         scheduleWordLens(detail.doc as Document, 900);
         const sectionIndex = detail.index ?? 0;
-        void refreshCharacterLensDoc(detail.doc as Document);
+        void refreshCharacterLensDoc(detail.doc as Document, sectionIndex);
         scheduleCharacterLens(detail.doc as Document, sectionIndex, 1400);
         preloadCharacterLensSections(sectionIndex);
       },

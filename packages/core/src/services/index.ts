@@ -50,13 +50,41 @@ export type {
   CharacterDetection,
 } from "./character-lens-service";
 export {
+  buildCharacterLensChapterDigest,
+  buildVisibleCharacterLensProfiles,
+  createCharacterEntityId,
+  createCharacterLensKnowledge,
+  getCharacterLensAnalysisContext,
+  getCharacterLensCardDetails,
+  getCharacterLensCardSummary,
+  getVisibleCharacterLensView,
+  isCharacterAnchorVisible,
+  isCharacterKnowledgeForBookVersion,
+  isCharacterLocationVisible,
+  replaceCharacterAnalysisRange,
+  validateCharacterAnalysisBatch,
+} from "./character-lens-knowledge";
+export type {
+  CharacterBatchValidationResult,
+  CharacterBatchValidationSource,
+} from "./character-lens-knowledge";
+export { analyzeCharacterKnowledgeWithAI } from "./character-lens-knowledge-ai";
+export type { AnalyzeCharacterKnowledgeInput } from "./character-lens-knowledge-ai";
+export {
   CHARACTER_LENS_NOTE_COLOR,
   WORD_LENS_NOTE_COLOR,
+  buildCharacterLensChapterHighlight,
   buildCharacterLensHighlight,
   buildCharacterLensNoteContent,
   buildWordLensHighlight,
   buildWordLensNoteContent,
+  mergeCharacterLensChapterNote,
+  saveCharacterLensChapterNote,
   saveCharacterLensNote,
   saveWordLensNote,
 } from "./lens-note-service";
-export type { CharacterLensNoteInput, WordLensNoteInput } from "./lens-note-service";
+export type {
+  CharacterLensChapterNoteInput,
+  CharacterLensNoteInput,
+  WordLensNoteInput,
+} from "./lens-note-service";

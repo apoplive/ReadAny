@@ -1,5 +1,5 @@
-import type { CharacterLensProfile } from "@readany/core/types";
 import { getCharacterNameTerms } from "@readany/core/services";
+import type { CharacterLensProfile } from "@readany/core/types";
 
 const STYLE_ID = "readany-character-lens-style";
 const CLASS_NAME = "readany-character-lens";
@@ -12,6 +12,21 @@ export interface CharacterLensAnchor {
   bottom: number;
   width: number;
   height: number;
+}
+
+export interface CharacterLensLookupTarget {
+  personaId?: string;
+  mentionId?: string;
+}
+
+export interface CharacterLensMentionAnnotation {
+  mentionId: string;
+  text: string;
+  personaId: string;
+  name: string;
+  identity?: string;
+  startOffset: number;
+  endOffset: number;
 }
 
 interface MatchName {
@@ -65,9 +80,7 @@ function isBoundaryMatch(text: string, start: number, length: number, name: stri
 function shouldSkipNode(node: Text): boolean {
   const parent = node.parentElement;
   if (!parent) return true;
-  return Boolean(
-    parent.closest(`span.${CLASS_NAME}, rt, rp, script, style, .readany-translation`),
-  );
+  return Boolean(parent.closest(`span.${CLASS_NAME}, rt, rp, script, style, .readany-translation`));
 }
 
 export function injectCharacterLensAnnotations(
@@ -124,6 +137,7 @@ export function injectCharacterLensAnnotations(
       const marker = doc.createElement("span");
       marker.className = CLASS_NAME;
       marker.setAttribute("data-character", next.profile.name);
+      if (next.profile.personaId) marker.setAttribute("data-persona-id", next.profile.personaId);
       marker.setAttribute("cfi-skip", "");
       marker.setAttribute("cfi-inert", "");
       marker.title = next.profile.identity || next.profile.name;
@@ -206,6 +220,7 @@ export async function injectCharacterLensAnnotationsAsync(
       const marker = doc.createElement("span");
       marker.className = CLASS_NAME;
       marker.setAttribute("data-character", next.profile.name);
+      if (next.profile.personaId) marker.setAttribute("data-persona-id", next.profile.personaId);
       marker.setAttribute("cfi-skip", "");
       marker.setAttribute("cfi-inert", "");
       marker.title = next.profile.identity || next.profile.name;
@@ -222,9 +237,83 @@ export async function injectCharacterLensAnnotationsAsync(
   return annotated;
 }
 
+export async function injectCharacterMentionAnnotationsAsync(
+  doc: Document,
+  annotations: CharacterLensMentionAnnotation[],
+  maxAnnotations = 300,
+  shouldCancel: () => boolean = () => false,
+): Promise<number> {
+  removeCharacterLensAnnotations(doc);
+  if (!doc.body || !annotations.length || maxAnnotations <= 0) return 0;
+  installStyle(doc);
+
+  const sorted = [...annotations]
+    .filter(
+      (annotation) =>
+        annotation.personaId && annotation.text && annotation.endOffset > annotation.startOffset,
+    )
+    .sort((left, right) => left.startOffset - right.startOffset)
+    .slice(0, maxAnnotations);
+  if (!sorted.length) return 0;
+
+  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+  const nodes: Array<{ node: Text; start: number; end: number }> = [];
+  let offset = 0;
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text;
+    const length = node.nodeValue?.length ?? 0;
+    if (length && !shouldSkipNode(node)) {
+      nodes.push({ node, start: offset, end: offset + length });
+    }
+    offset += length;
+  }
+
+  let annotated = 0;
+  let processed = 0;
+  for (const entry of nodes) {
+    if (shouldCancel() || !entry.node.isConnected) return annotated;
+    if (annotated >= maxAnnotations) break;
+    const matches = sorted.filter(
+      (annotation) => annotation.startOffset >= entry.start && annotation.endOffset <= entry.end,
+    );
+    if (!matches.length) continue;
+    const source = entry.node.nodeValue ?? "";
+    const fragment = doc.createDocumentFragment();
+    let cursor = 0;
+    for (const annotation of matches) {
+      if (annotated >= maxAnnotations) break;
+      const start = annotation.startOffset - entry.start;
+      const end = annotation.endOffset - entry.start;
+      if (start < cursor || end > source.length) continue;
+      if (start > cursor) fragment.appendChild(doc.createTextNode(source.slice(cursor, start)));
+      const marker = doc.createElement("span");
+      marker.className = CLASS_NAME;
+      marker.setAttribute("data-character", annotation.name);
+      marker.setAttribute("data-persona-id", annotation.personaId);
+      marker.setAttribute("data-mention-id", annotation.mentionId);
+      marker.setAttribute("cfi-skip", "");
+      marker.setAttribute("cfi-inert", "");
+      marker.title = annotation.identity || annotation.name;
+      marker.textContent = source.slice(start, end);
+      fragment.appendChild(marker);
+      cursor = end;
+      annotated += 1;
+    }
+    if (cursor < source.length) fragment.appendChild(doc.createTextNode(source.slice(cursor)));
+    if (cursor > 0) entry.node.parentNode?.replaceChild(fragment, entry.node);
+    processed += 1;
+    if (processed % 8 === 0) await yieldToDocumentFrame(doc);
+  }
+  return annotated;
+}
+
 export function installCharacterLensClickHandler(
   doc: Document,
-  onCharacterClick: (name: string, anchor?: CharacterLensAnchor) => void,
+  onCharacterClick: (
+    name: string,
+    anchor?: CharacterLensAnchor,
+    target?: CharacterLensLookupTarget,
+  ) => void,
 ): void {
   const docWithFlag = doc as Document & { [CLICK_HANDLER_KEY]?: boolean };
   if (docWithFlag[CLICK_HANDLER_KEY]) return;
@@ -238,13 +327,20 @@ export function installCharacterLensClickHandler(
     const name = marker.dataset.character || marker.textContent || "";
     if (!name.trim()) return;
     const rect = marker.getBoundingClientRect();
-    onCharacterClick(name.trim(), {
-      left: rect.left,
-      top: rect.top,
-      right: rect.right,
-      bottom: rect.bottom,
-      width: rect.width,
-      height: rect.height,
-    });
+    onCharacterClick(
+      name.trim(),
+      {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+        width: rect.width,
+        height: rect.height,
+      },
+      {
+        personaId: marker.dataset.personaId || undefined,
+        mentionId: marker.dataset.mentionId || undefined,
+      },
+    );
   });
 }

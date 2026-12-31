@@ -4,6 +4,7 @@ import {
   buildCharacterLensNoteContent,
   buildWordLensHighlight,
   buildWordLensNoteContent,
+  mergeCharacterLensChapterNote,
 } from "./lens-note-service";
 
 describe("lens notes", () => {
@@ -67,5 +68,35 @@ describe("lens notes", () => {
     expect(highlight.text).toBe("Elizabeth");
     expect(highlight.color).toBe("purple");
     expect(highlight.cfi).toBe("");
+  });
+
+  it("replaces only automatic chapter content and preserves handwritten notes", () => {
+    const first = mergeCharacterLensChapterNote(
+      "我手写的批注\n\n> 旧内容",
+      "**本章出场**\n\n- Ann",
+    );
+    const second = mergeCharacterLensChapterNote(first, "**本章新增与更正**\n\n- Ann 已离队");
+
+    expect(second).toContain("**本章新增与更正**");
+    expect(second).not.toContain("**本章出场**");
+    expect(second).toContain("我手写的批注");
+    expect(second).toContain("> 旧内容");
+  });
+
+  it("clears automatic chapter content without deleting manual content", () => {
+    const initial = mergeCharacterLensChapterNote("手写内容", "**本章出场**\n\n- Ann");
+    const cleared = mergeCharacterLensChapterNote(initial, "");
+
+    expect(cleared).toBe("手写内容");
+  });
+
+  it("preserves text added outside the automatic markers during a rescan", () => {
+    const generated = mergeCharacterLensChapterNote(undefined, "- 旧自动内容");
+    const edited = `${generated}\n\n补充：这是一条手写笔记`;
+    const rescanned = mergeCharacterLensChapterNote(edited, "- 新自动内容");
+
+    expect(rescanned).toContain("- 新自动内容");
+    expect(rescanned).not.toContain("- 旧自动内容");
+    expect(rescanned).toContain("补充：这是一条手写笔记");
   });
 });

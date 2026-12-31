@@ -5423,22 +5423,29 @@ html, body {
       return null;
     }
 
-    function getLoadedLensDocs() {
-      var docs = [];
+    function getLoadedLensDocEntries() {
+      var entries = [];
       if (view && view.renderer && view.renderer.getContents) {
         var contents = view.renderer.getContents();
         if (contents && contents.length) {
           for (var i = 0; i < contents.length; i++) {
-            var contentDoc = contents[i] && contents[i].doc;
-            if (contentDoc && contentDoc.body && docs.indexOf(contentDoc) < 0) docs.push(contentDoc);
+            var item = contents[i] || {};
+            var contentDoc = item.doc;
+            if (!contentDoc || !contentDoc.body) continue;
+            if (entries.some(function(entry) { return entry.doc === contentDoc; })) continue;
+            entries.push({ doc: contentDoc, index: Number(item.index) || 0 });
           }
         }
       }
-      if (!docs.length) {
+      if (!entries.length) {
         var currentDoc = getCurrentWordLensDoc();
-        if (currentDoc) docs.push(currentDoc);
+        if (currentDoc) entries.push({ doc: currentDoc, index: Number(currentSectionIndex) || 0 });
       }
-      return docs;
+      return entries;
+    }
+
+    function getLoadedLensDocs() {
+      return getLoadedLensDocEntries().map(function(entry) { return entry.doc; });
     }
 
     function findWordLensRuby(target) {
@@ -5494,6 +5501,7 @@ html, body {
     var CHARACTER_LENS_STYLE_ID = 'readany-character-lens-style';
     var CHARACTER_LENS_CLASS = 'readany-character-lens';
     var _characterLensProfiles = [];
+    var _characterLensMentions = [];
     var _lastCharacterLensLookupAt = 0;
 
     function characterLensInstallStyle(doc) {
@@ -5587,6 +5595,7 @@ html, body {
           var marker = doc.createElement('span');
           marker.className = CHARACTER_LENS_CLASS;
           marker.setAttribute('data-character', next.profile.name);
+          if (next.profile.personaId) marker.setAttribute('data-persona-id', next.profile.personaId);
           marker.setAttribute('cfi-skip', '');
           marker.setAttribute('cfi-inert', '');
           marker.title = next.profile.identity || next.profile.name;
@@ -5597,6 +5606,61 @@ html, body {
         }
         if (cursor < source.length) fragment.appendChild(doc.createTextNode(source.slice(cursor)));
         if (cursor > 0 && node.parentNode) node.parentNode.replaceChild(fragment, node);
+      }
+    }
+
+    function doInjectCharacterMentions(doc, sectionIndex) {
+      if (!doc || !doc.body) return;
+      characterLensRemove(doc);
+      characterLensInstallStyle(doc);
+      var annotations = _characterLensMentions.filter(function(item) {
+        return Number(item.sectionIndex) === Number(sectionIndex);
+      });
+      if (!annotations.length) return;
+      annotations.sort(function(a, b) { return Number(a.startOffset) - Number(b.startOffset); });
+      var walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, null);
+      var textNodes = [];
+      var current;
+      var offset = 0;
+      while ((current = walker.nextNode())) {
+        var value = current.nodeValue || '';
+        var length = value.length;
+        var parent = current.parentElement;
+        var skip = !parent || (parent.closest && parent.closest('span.' + CHARACTER_LENS_CLASS + ', rt, rp, script, style, .readany-translation'));
+        if (length && !skip) textNodes.push({ node: current, start: offset, end: offset + length });
+        offset += length;
+      }
+      var annotated = 0;
+      for (var n = 0; n < textNodes.length && annotated < 300; n++) {
+        var entry = textNodes[n];
+        var matches = annotations.filter(function(item) {
+          return Number(item.startOffset) >= entry.start && Number(item.endOffset) <= entry.end;
+        });
+        if (!matches.length) continue;
+        var source = entry.node.nodeValue || '';
+        var fragment = doc.createDocumentFragment();
+        var cursor = 0;
+        for (var m = 0; m < matches.length && annotated < 300; m++) {
+          var annotation = matches[m];
+          var start = Number(annotation.startOffset) - entry.start;
+          var end = Number(annotation.endOffset) - entry.start;
+          if (start < cursor || end > source.length) continue;
+          if (start > cursor) fragment.appendChild(doc.createTextNode(source.slice(cursor, start)));
+          var marker = doc.createElement('span');
+          marker.className = CHARACTER_LENS_CLASS;
+          marker.setAttribute('data-character', annotation.name || annotation.text || '');
+          marker.setAttribute('data-persona-id', annotation.personaId || '');
+          marker.setAttribute('data-mention-id', annotation.mentionId || '');
+          marker.setAttribute('cfi-skip', '');
+          marker.setAttribute('cfi-inert', '');
+          marker.title = annotation.identity || annotation.name || annotation.text || '';
+          marker.textContent = source.slice(start, end);
+          fragment.appendChild(marker);
+          cursor = end;
+          annotated++;
+        }
+        if (cursor < source.length) fragment.appendChild(doc.createTextNode(source.slice(cursor)));
+        if (cursor > 0 && entry.node.parentNode) entry.node.parentNode.replaceChild(fragment, entry.node);
       }
     }
 
@@ -5618,7 +5682,13 @@ html, body {
       if (event.cancelable) event.preventDefault();
       event.stopPropagation();
       var name = marker.getAttribute('data-character') || marker.textContent || '';
-      if (name.trim()) postToRN('characterLensLookup', { name: name.trim() });
+      if (name.trim()) {
+        postToRN('characterLensLookup', {
+          name: name.trim(),
+          personaId: marker.getAttribute('data-persona-id') || null,
+          mentionId: marker.getAttribute('data-mention-id') || null,
+        });
+      }
     }
 
     function attachCharacterLensHandler(doc) {
@@ -5628,17 +5698,23 @@ html, body {
       doc.addEventListener('click', emitCharacterLensLookup, true);
     }
 
-    window.setCharacterLensProfiles = function(profilesJson) {
+    window.setCharacterLensProfiles = function(profilesJson, mentionsJson) {
       try {
         var parsed = typeof profilesJson === 'string' ? JSON.parse(profilesJson) : profilesJson;
         _characterLensProfiles = Array.isArray(parsed) ? parsed : [];
-        var docs = getLoadedLensDocs();
-        for (var i = 0; i < docs.length; i++) doInjectCharacterLens(docs[i]);
+        var parsedMentions = typeof mentionsJson === 'string' ? JSON.parse(mentionsJson) : mentionsJson;
+        _characterLensMentions = Array.isArray(parsedMentions) ? parsedMentions : [];
+        var entries = getLoadedLensDocEntries();
+        for (var i = 0; i < entries.length; i++) {
+          if (_characterLensMentions.length) doInjectCharacterMentions(entries[i].doc, entries[i].index);
+          else doInjectCharacterLens(entries[i].doc);
+        }
       } catch(e) { console.error('[CharacterLens] Failed to set profiles:', e); }
     };
 
     window.removeCharacterLens = function() {
       _characterLensProfiles = [];
+      _characterLensMentions = [];
       var docs = getLoadedLensDocs();
       for (var i = 0; i < docs.length; i++) characterLensRemove(docs[i]);
     };

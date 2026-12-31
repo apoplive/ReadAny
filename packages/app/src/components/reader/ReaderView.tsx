@@ -1,9 +1,3 @@
-import {
-  cleanupBookChat,
-  openBookChatInTab,
-  showBookChatSidebar,
-  useBookChatLayoutStore,
-} from "@/stores/book-chat-layout-store";
 /**
  * ReaderView — main reader page component.
  *
@@ -29,6 +23,12 @@ import { isFixedLayoutBook } from "@/lib/reader/document-loader";
 import { resolveDesktopDataPath } from "@/lib/storage/desktop-library-root";
 import { useAnnotationStore } from "@/stores/annotation-store";
 import { useAppStore } from "@/stores/app-store";
+import {
+  cleanupBookChat,
+  openBookChatInTab,
+  showBookChatSidebar,
+  useBookChatLayoutStore,
+} from "@/stores/book-chat-layout-store";
 import { useLibraryStore } from "@/stores/library-store";
 import { useMissingBookPromptStore } from "@/stores/missing-book-prompt-store";
 import { useNotebookStore } from "@/stores/notebook-store";
@@ -37,13 +37,20 @@ import { useSettingsStore } from "@/stores/settings-store";
 import { useTTSStore } from "@/stores/tts-store";
 import { useChapterTranslation } from "@readany/core/hooks";
 import { createStylusAnnotation } from "@readany/core/reader";
-import { getPlatformService, lookupDictionary, saveWordLensNote } from "@readany/core/services";
+import {
+  buildVisibleCharacterLensProfiles,
+  getCharacterLensCardDetails,
+  getCharacterLensCardSummary,
+  getPlatformService,
+  lookupDictionary,
+  saveWordLensNote,
+} from "@readany/core/services";
 import { getCSSFontFace, useFontStore, useReadingSessionStore } from "@readany/core/stores";
 import { useCharacterLensStore } from "@readany/core/stores/character-lens-store";
 import { useDictionaryStore } from "@readany/core/stores/dictionary-store";
 import { useRubyStore } from "@readany/core/stores/ruby-store";
 import { splitNarrationText } from "@readany/core/tts";
-import type { CitationPart, HighlightColor } from "@readany/core/types";
+import type { CharacterLensCardDetails, CitationPart, HighlightColor } from "@readany/core/types";
 import { eventBus } from "@readany/core/utils/event-bus";
 import { throttle } from "@readany/core/utils/throttle";
 import { Expand, X } from "lucide-react";
@@ -53,14 +60,8 @@ import { toast } from "sonner";
 import { BookmarkRibbon } from "./BookmarkRibbon";
 import { CharacterLensPopover } from "./CharacterLensPopover";
 import { DictionaryPopover } from "./DictionaryPopover";
-import type {
-  BookSelection,
-  FoliateViewerHandle,
-  RelocateDetail,
-  TOCItem,
-} from "./FoliateViewer";
+import type { BookSelection, FoliateViewerHandle, RelocateDetail, TOCItem } from "./FoliateViewer";
 import { FoliateViewer } from "./FoliateViewer";
-import { createNavigationQueue, retireSearchGenerator } from "./search-navigation";
 import { FooterBar } from "./FooterBar";
 import { NotebookPanel } from "./NotebookPanel";
 import { ReaderToolbar } from "./ReaderToolbar";
@@ -72,6 +73,7 @@ import type { StylusAnnotationDraft } from "./StylusAnnotationOverlay";
 import { TOCPanel } from "./TOCPanel";
 import { TTSPage } from "./TTSPage";
 import { TranslationPopover } from "./TranslationPopover";
+import { createNavigationQueue, retireSearchGenerator } from "./search-navigation";
 
 const REFLOWABLE_CHARACTERS_PER_LOCATION = 1500;
 const MAX_TRACKED_LOCATION_DELTA = 20;
@@ -595,7 +597,9 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   const wordLensLevel = useDictionaryStore((s) => s.wordLensLevel);
   const bookWordLensEnabled = useDictionaryStore((s) => s.bookWordLensSettings[bookId]);
   const wordLensEnabled = bookWordLensEnabled ?? wordLensGlobalEnabled;
-  const characterProfiles = useCharacterLensStore((state) => state.books[bookId]?.profiles);
+  const characterProfilesRecord = useCharacterLensStore((state) => state.books[bookId]?.profiles);
+  const characterKnowledge = useCharacterLensStore((state) => state.books[bookId]?.knowledge);
+  const characterBookVersion = book?.fileHash || `${bookId}:${book?.format || "book"}`;
 
   const isBookmarked = bookmarks.some(
     (b) => b.bookId === bookId && b.cfi === readerTab?.currentCfi,
@@ -609,6 +613,29 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
 
   // Current section index for chapter translation
   const [currentSectionIndex, setCurrentSectionIndex] = useState(0);
+  const characterProfiles = useMemo(() => {
+    if (characterKnowledge) {
+      return buildVisibleCharacterLensProfiles(
+        characterKnowledge,
+        {
+          bookVersion: characterBookVersion,
+          sectionIndex: currentSectionIndex,
+          chapterCompleted: true,
+        },
+        (sectionIndex) =>
+          sectionIndex === currentSectionIndex
+            ? readerTab?.chapterTitle || `第 ${sectionIndex + 1} 章`
+            : `第 ${sectionIndex + 1} 章`,
+      );
+    }
+    return Object.values(characterProfilesRecord ?? {});
+  }, [
+    characterKnowledge,
+    characterProfilesRecord,
+    characterBookVersion,
+    currentSectionIndex,
+    readerTab?.chapterTitle,
+  ]);
   const currentCharacterSectionScanned = useCharacterLensStore((state) =>
     Boolean(state.books[bookId]?.scannedSections[String(currentSectionIndex)]),
   );
@@ -874,13 +901,65 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
     loading: boolean;
   } | null>(null);
   const [selectedCharacterName, setSelectedCharacterName] = useState<string | null>(null);
+  const [selectedCharacterPersonaId, setSelectedCharacterPersonaId] = useState<string | null>(null);
+  const [selectedCharacterMentionId, setSelectedCharacterMentionId] = useState<string | null>(null);
   const [selectedCharacterAnchor, setSelectedCharacterAnchor] = useState<DictionaryAnchor | null>(
     null,
   );
-  const selectedCharacterProfile =
-    selectedCharacterName && characterProfiles
-      ? characterProfiles[selectedCharacterName.toLocaleLowerCase()]
+  const selectedCharacterProfile = selectedCharacterPersonaId
+    ? characterProfiles.find((profile) => profile.personaId === selectedCharacterPersonaId)
+    : selectedCharacterName
+      ? characterProfiles.find(
+          (profile) =>
+            profile.name.toLocaleLowerCase() === selectedCharacterName.toLocaleLowerCase(),
+        )
       : undefined;
+  const selectedCharacterSummary = useMemo(() => {
+    if (!characterKnowledge) return undefined;
+    return (
+      getCharacterLensCardSummary(
+        characterKnowledge,
+        {
+          bookVersion: characterBookVersion,
+          sectionIndex: currentSectionIndex,
+          chapterCompleted: true,
+        },
+        {
+          mentionId: selectedCharacterMentionId ?? undefined,
+          personaId: selectedCharacterPersonaId ?? undefined,
+        },
+      ) ?? undefined
+    );
+  }, [
+    characterKnowledge,
+    characterBookVersion,
+    currentSectionIndex,
+    selectedCharacterMentionId,
+    selectedCharacterPersonaId,
+  ]);
+  const selectedCharacterDetails = useMemo<CharacterLensCardDetails | undefined>(() => {
+    if (!characterKnowledge) return undefined;
+    return (
+      getCharacterLensCardDetails(
+        characterKnowledge,
+        {
+          bookVersion: characterBookVersion,
+          sectionIndex: currentSectionIndex,
+          chapterCompleted: true,
+        },
+        {
+          mentionId: selectedCharacterMentionId ?? undefined,
+          personaId: selectedCharacterPersonaId ?? undefined,
+        },
+      ) ?? undefined
+    );
+  }, [
+    characterKnowledge,
+    characterBookVersion,
+    currentSectionIndex,
+    selectedCharacterMentionId,
+    selectedCharacterPersonaId,
+  ]);
   const [searchResults, setSearchResults] = useState<number>(0);
   const [searchIndex, setSearchIndex] = useState<number>(0);
   const searchStartCfiRef = useRef<string | null>(null);
@@ -1956,17 +2035,18 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
         setDictionaryLookup((current) =>
           current?.query === query ? { ...current, result, loading: false } : current,
         );
-        if (result?.entries.length) try {
-          await saveWordLensNote({
-            bookId,
-            word: result.matchedWord || query,
-            entries: result.entries,
-            chapterTitle: currentChapterTitleRef.current || readerTab?.chapterTitle,
-          });
-          await loadAnnotations(bookId);
-        } catch (noteError) {
-          console.warn("[Dictionary] Failed to save lookup note:", noteError);
-        }
+        if (result?.entries.length)
+          try {
+            await saveWordLensNote({
+              bookId,
+              word: result.matchedWord || query,
+              entries: result.entries,
+              chapterTitle: currentChapterTitleRef.current || readerTab?.chapterTitle,
+            });
+            await loadAnnotations(bookId);
+          } catch (noteError) {
+            console.warn("[Dictionary] Failed to save lookup note:", noteError);
+          }
       } catch (error) {
         console.error("[Dictionary] Lookup failed:", error);
         setDictionaryLookup((current) =>
@@ -3204,6 +3284,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
               <FoliateViewer
                 ref={foliateRef}
                 bookKey={bookId}
+                characterBookVersion={book?.fileHash || `${bookId}:${book?.format || "book"}`}
                 bookDoc={bookDoc}
                 format={bookFormat}
                 viewSettings={viewSettingsWithFonts}
@@ -3221,9 +3302,11 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
                 onLookupWord={(word, anchor) =>
                   void handleDictionaryLookup(word, getDictionaryPopoverPosition(anchor))
                 }
-                onLookupCharacter={(name, anchor) => {
+                onLookupCharacter={(name, anchor, target) => {
                   setSelectedCharacterAnchor(anchor ?? null);
                   setSelectedCharacterName(name);
+                  setSelectedCharacterPersonaId(target?.personaId ?? null);
+                  setSelectedCharacterMentionId(target?.mentionId ?? null);
                 }}
               />
             ) : isLoading ? (
@@ -3345,6 +3428,19 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
 
             {selectedCharacterName && characterProfiles && (
               <CharacterLensPopover
+                summary={selectedCharacterSummary}
+                details={selectedCharacterDetails}
+                onNavigate={(appearance) => {
+                  if (appearance.cfi) {
+                    goToCFISafely(appearance.cfi);
+                  } else {
+                    goToSectionSafely(appearance.chapterIndex);
+                  }
+                  setSelectedCharacterName(null);
+                  setSelectedCharacterPersonaId(null);
+                  setSelectedCharacterMentionId(null);
+                  setSelectedCharacterAnchor(null);
+                }}
                 profile={
                   selectedCharacterProfile
                     ? {
@@ -3364,6 +3460,8 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
                 position={getDictionaryPopoverPosition(selectedCharacterAnchor ?? undefined)}
                 onClose={() => {
                   setSelectedCharacterName(null);
+                  setSelectedCharacterPersonaId(null);
+                  setSelectedCharacterMentionId(null);
                   setSelectedCharacterAnchor(null);
                 }}
               />
