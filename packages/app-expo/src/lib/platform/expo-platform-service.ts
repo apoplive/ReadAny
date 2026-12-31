@@ -183,14 +183,24 @@ export class ExpoPlatformService implements IPlatformService {
 
   async pickDirectory(): Promise<string | null> {
     try {
-      const result = await LegacyFS.StorageAccessFramework.requestDirectoryPermissionsAsync();
-      return result.granted ? result.directoryUri : null;
+      const directory = await Directory.pickDirectoryAsync();
+      return directory.uri;
     } catch {
       return null;
     }
   }
 
   async listDirectory(path: string): Promise<DirectoryEntry[]> {
+    try {
+      return new Directory(path).list().map((entry) => ({
+        name: entry.name,
+        path: entry.uri,
+        isDirectory: entry instanceof Directory,
+      }));
+    } catch (error) {
+      if (!path.startsWith("content://")) throw error;
+    }
+
     const entries = await LegacyFS.StorageAccessFramework.readDirectoryAsync(path);
     return Promise.all(
       entries.map(async (uri) => {

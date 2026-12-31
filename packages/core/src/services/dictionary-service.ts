@@ -233,18 +233,23 @@ function isDirectoryDictionaryFile(path: string): boolean {
   );
 }
 
-async function collectDictionaryPaths(root: string): Promise<string[]> {
+interface DictionaryDirectoryFile {
+  name: string;
+  path: string;
+}
+
+async function collectDictionaryPaths(root: string): Promise<DictionaryDirectoryFile[]> {
   const platform = getPlatformService();
   const listDirectory = platform.listDirectory;
   if (!listDirectory) throw new Error("当前平台不支持选择词典目录");
-  const files: string[] = [];
+  const files: DictionaryDirectoryFile[] = [];
   const visit = async (directory: string): Promise<void> => {
     const entries = await listDirectory(directory);
     for (const entry of entries) {
       if (entry.isDirectory) {
         await visit(entry.path);
-      } else if (isDirectoryDictionaryFile(entry.path)) {
-        files.push(entry.path);
+      } else if (isDirectoryDictionaryFile(entry.name)) {
+        files.push({ name: entry.name, path: entry.path });
       }
     }
   };
@@ -258,17 +263,18 @@ export async function installDictionaryDirectory(root: string): Promise<Dictiona
     throw new Error("目录中没有可导入的 StarDict、MDX、JSON 或 TSV/TXT 词典");
   }
 
-  const groups = new Map<string, string[]>();
-  for (const path of paths) {
-    const { directory, filename } = getPathParts(path);
+  const groups = new Map<string, DictionaryDirectoryFile[]>();
+  for (const file of paths) {
+    const { directory } = getPathParts(file.path);
+    const filename = file.name;
     const ext = getDictionaryExtension(filename);
     const starDictExtensions = new Set([".ifo", ".idx", ".dict", ".dict.dz", ".syn"]);
     const key = starDictExtensions.has(ext)
       ? `stardict:${directory}:${getDictionaryFileStem(filename)}`
-      : `single:${path}`;
+      : `single:${file.path}`;
     const group = groups.get(key);
-    if (group) group.push(path);
-    else groups.set(key, [path]);
+    if (group) group.push(file);
+    else groups.set(key, [file]);
   }
 
   const platform = getPlatformService();
@@ -276,15 +282,15 @@ export async function installDictionaryDirectory(root: string): Promise<Dictiona
   for (const [key, group] of groups) {
     if (
       key.startsWith("stardict:") &&
-      !group.some((path) => getDictionaryExtension(getPathParts(path).filename) === ".ifo")
+      !group.some((file) => getDictionaryExtension(file.name) === ".ifo")
     ) {
       continue;
     }
     const files: DictionaryImportFile[] = [];
-    for (const path of group) {
+    for (const file of group) {
       files.push({
-        name: getPathParts(path).filename,
-        data: await platform.readFile(path),
+        name: file.name,
+        data: await platform.readFile(file.path),
       });
     }
     installed.push(...(await installDictionaryFiles(files)));
