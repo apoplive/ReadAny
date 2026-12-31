@@ -1049,7 +1049,7 @@ export function ReaderScreen({ route, navigation }: Props) {
             : sectionTexts;
         for (const sectionIndex of targetIndexes) {
           const store = useCharacterLensStore.getState();
-          if (store.isSectionScanned(bookId, sectionIndex)) continue;
+          if (!force && store.isSectionScanned(bookId, sectionIndex)) continue;
           const section = indexedSectionTexts.find((item) => item.index === sectionIndex);
           const chapterText =
             (section?.text || "").trim() ||
