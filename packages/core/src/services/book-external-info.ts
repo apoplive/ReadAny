@@ -49,7 +49,7 @@ export function buildBookExternalSearchUrl(
   }
 }
 
-const CACHE_PREFIX = "readany.book-external-info.v2";
+const CACHE_PREFIX = "readany.book-external-info.v3";
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 12_000;
 const MAX_REVIEWS_PER_SOURCE = 3;
@@ -64,6 +64,19 @@ interface DoubanCandidate {
   url: string;
   score: number;
   count: number;
+}
+
+interface DoubanMobileCandidate {
+  target?: {
+    id?: string | number;
+    title?: string;
+    abstract?: string;
+    card_subtitle?: string;
+    rating?: {
+      value?: number;
+      count?: number;
+    };
+  };
 }
 
 interface GoodreadsCandidate {
@@ -378,6 +391,70 @@ export function parseDoubanSearchHtml(html: string, book: Book): BookExternalRat
   };
 }
 
+export function parseDoubanMobileSearchJson(json: string, book: Book): BookExternalRating | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed) || !isRecord(parsed.subjects) || !Array.isArray(parsed.subjects.items)) {
+    return null;
+  }
+  const candidates = parsed.subjects.items
+    .map((entry) => (isRecord(entry) ? (entry as DoubanMobileCandidate) : null))
+    .filter((entry): entry is DoubanMobileCandidate => Boolean(entry?.target?.id));
+  const ratedCandidates = candidates.filter((item) => Number(item.target?.rating?.value) > 0);
+  const candidate = rankCandidate(
+    book,
+    ratedCandidates.length ? ratedCandidates : candidates,
+    (item) => item.target?.title || "",
+    (item) => item.target?.card_subtitle || item.target?.abstract || "",
+  )?.target;
+  if (!candidate?.id) return null;
+  const score = Number(candidate.rating?.value);
+  if (!Number.isFinite(score) || score <= 0) return null;
+  const count = Number(candidate.rating?.count);
+  return {
+    source: "douban",
+    score,
+    maxScore: 10,
+    count: Number.isFinite(count) && count > 0 ? count : undefined,
+    url: `https://book.douban.com/subject/${candidate.id}/`,
+    reviews: [],
+  };
+}
+
+function parseDoubanMobileReviewsJson(json: string): BookExternalReview[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return [];
+  }
+  if (!isRecord(parsed) || !Array.isArray(parsed.reviews)) return [];
+  return uniqueReviews(
+    parsed.reviews.flatMap((entry, index): BookExternalReview[] => {
+      if (!isRecord(entry) || typeof entry.abstract !== "string") return [];
+      const content = cleanHtmlText(entry.abstract, MAX_REVIEW_LENGTH);
+      if (!content) return [];
+      const user = isRecord(entry.user) ? entry.user : null;
+      const parsedDate =
+        typeof entry.create_time === "string" ? Date.parse(entry.create_time) : Number.NaN;
+      return [
+        {
+          id: String(entry.id ?? `douban-${index}`),
+          author: user && typeof user.name === "string" ? user.name : undefined,
+          content,
+          createdAt: Number.isFinite(parsedDate) ? parsedDate : undefined,
+          rating: isRecord(entry.rating) ? Number(entry.rating.value) || undefined : undefined,
+          url: typeof entry.url === "string" ? entry.url : undefined,
+        },
+      ];
+    }),
+  );
+}
+
 export function parseGoodreadsSearchJson(json: string, book: Book): BookExternalRating | null {
   let parsed: unknown;
   try {
@@ -443,23 +520,78 @@ export function parseWereadSearchJson(json: string, book: Book): BookExternalRat
   };
 }
 
-async function fetchText(url: string): Promise<string> {
+async function fetchText(url: string, headers?: Record<string, string>): Promise<string> {
   const response = await getPlatformService().fetch(url, {
     timeoutMs: REQUEST_TIMEOUT_MS,
     headers: {
       Accept: "application/json,text/html,application/xhtml+xml",
       "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.7",
-      "User-Agent":
-        "Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0",
+      "User-Agent": "Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0",
+      ...headers,
     },
   });
   if (!response.ok) throw new Error(`Request failed with status ${response.status}`);
   return response.text();
 }
 
+async function fetchDoubanMobileInfo(
+  book: Book,
+): Promise<{ rating: BookExternalRating; authorBio?: string } | null> {
+  const queries = [book.meta.title, [book.meta.title, book.meta.author].filter(Boolean).join(" ")]
+    .map((value) => value.trim())
+    .filter((value, index, values) => value && values.indexOf(value) === index);
+  let rating: BookExternalRating | null = null;
+  for (const query of queries) {
+    const searchUrl = `https://m.douban.com/rexxar/api/v2/search/subjects?q=${encodeURIComponent(query)}&type=book`;
+    rating = parseDoubanMobileSearchJson(
+      await fetchText(searchUrl, { Referer: "https://m.douban.com/" }),
+      book,
+    );
+    if (rating?.url) break;
+  }
+  if (!rating?.url) return null;
+
+  const subjectId = rating.url.match(/\/subject\/(\d+)\//)?.[1];
+  if (!subjectId) return { rating };
+
+  try {
+    const baseUrl = `https://m.douban.com/rexxar/api/v2/book/${subjectId}`;
+    const headers = { Referer: "https://m.douban.com/" };
+    const [detailText, reviewsText] = await Promise.all([
+      fetchText(baseUrl, headers),
+      fetchText(`${baseUrl}/reviews?count=3&start=0`, headers).catch(() => ""),
+    ]);
+    const detail = JSON.parse(detailText) as unknown;
+    const detailRating =
+      isRecord(detail) && isRecord(detail.rating) ? Number(detail.rating.value) : Number.NaN;
+    const detailCount =
+      isRecord(detail) && isRecord(detail.rating) ? Number(detail.rating.count) : Number.NaN;
+    return {
+      rating: {
+        ...rating,
+        score: Number.isFinite(detailRating) && detailRating > 0 ? detailRating : rating.score,
+        count: Number.isFinite(detailCount) && detailCount > 0 ? detailCount : rating.count,
+        reviews: parseDoubanMobileReviewsJson(reviewsText),
+      },
+      authorBio:
+        isRecord(detail) && typeof detail.author_intro === "string" && detail.author_intro.trim()
+          ? detail.author_intro.trim()
+          : undefined,
+    };
+  } catch {
+    return { rating };
+  }
+}
+
 async function fetchDoubanInfo(
   book: Book,
 ): Promise<{ rating: BookExternalRating; authorBio?: string } | null> {
+  try {
+    const mobileInfo = await fetchDoubanMobileInfo(book);
+    if (mobileInfo) return mobileInfo;
+  } catch {
+    // Fall back to the desktop pages when Douban's mobile API is unavailable.
+  }
   const searchUrl = `https://search.douban.com/book/subject_search?search_text=${encodeURIComponent(book.meta.title)}`;
   const searchHtml = await fetchText(searchUrl);
   const rating = parseDoubanSearchHtml(searchHtml, book);

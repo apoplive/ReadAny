@@ -19,7 +19,51 @@ const book = {
 
 function createPlatform() {
   const cache = new Map<string, string>();
-  const fetch = vi.fn(async (url: string) => {
+  const fetch = vi.fn(async (url: string, _init?: RequestInit) => {
+    if (url.includes("m.douban.com/rexxar/api/v2/search/subjects")) {
+      return new Response(
+        JSON.stringify({
+          subjects: {
+            items: [
+              {
+                target: {
+                  id: "123",
+                  title: "Dune",
+                  abstract: "",
+                  card_subtitle: "Frank Herbert / Ace / 1990",
+                  rating: { value: 8.6, count: 1200 },
+                },
+              },
+            ],
+          },
+        }),
+      );
+    }
+    if (url === "https://m.douban.com/rexxar/api/v2/book/123") {
+      return new Response(
+        JSON.stringify({
+          id: "123",
+          title: "Dune",
+          rating: { value: 8.6, count: 1200 },
+          author_intro: "American science-fiction author.",
+        }),
+      );
+    }
+    if (url.startsWith("https://m.douban.com/rexxar/api/v2/book/123/reviews")) {
+      return new Response(
+        JSON.stringify({
+          reviews: [
+            {
+              id: "review-123",
+              abstract: "A landmark of science fiction.",
+              user: { name: "Reader One" },
+              create_time: "2024-01-02 03:04:05",
+              url: "https://book.douban.com/review/123/",
+            },
+          ],
+        }),
+      );
+    }
     if (url.includes("search.douban.com")) {
       return new Response(
         `<script>window.__DATA__ = ${JSON.stringify({
@@ -134,6 +178,13 @@ describe("book external info", () => {
       author: "Reader One",
       content: "A landmark of science fiction.",
     });
+    const doubanSearchCall = fetch.mock.calls.find(([url]) =>
+      String(url).includes("m.douban.com/rexxar/api/v2/search/subjects"),
+    );
+    expect(String(doubanSearchCall?.[0])).toContain("q=Dune");
+    expect((doubanSearchCall?.[1]?.headers as Record<string, string>)?.Referer).toBe(
+      "https://m.douban.com/",
+    );
     expect(info.ratings.find((item) => item.source === "goodreads")).toMatchObject({
       score: 4.29,
       maxScore: 5,
