@@ -67,19 +67,19 @@ const VERSION_FILES = [
   {
     path: "packages/app-expo/app.config.js",
     read: (content) => {
-      const match = content.match(/^\s*version:\s*"([^"]+)"\s*,\s*$/m);
+      const match = content.match(/^const APP_VERSION = "([^"]+)";$/m);
       if (!match) {
-        throw new Error("Could not find expo.version in app.config.js");
+        throw new Error("Could not find APP_VERSION in app.config.js");
       }
       return match[1];
     },
     write: (content, version) => {
-      if (!/^\s*version:\s*"([^"]+)"\s*,\s*$/m.test(content)) {
-        throw new Error("Could not find expo.version in app.config.js");
+      if (!/^const APP_VERSION = "[^"]+";$/m.test(content)) {
+        throw new Error("Could not find APP_VERSION in app.config.js");
       }
       return content.replace(
-        /^(\s*version:\s*)"[^"]+"(\s*,\s*)$/m,
-        `$1"${version}"$2`
+        /^const APP_VERSION = "[^"]+";$/m,
+        `const APP_VERSION = "${version}";`,
       );
     },
   },
