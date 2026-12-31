@@ -1,8 +1,8 @@
 import CookieManager from "@react-native-cookies/cookies";
 import type { BrowserSession } from "@readany/core/services";
+import * as SecureStore from "expo-secure-store";
 
-export const MOBILE_WEB_SESSION_USER_AGENT =
-  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const WENKU8_USER_AGENT_KEY = "readany.wenku8.webview-user-agent";
 
 const WENKU8_COOKIE_URLS = [
   "https://www.wenku8.net/",
@@ -43,11 +43,19 @@ export async function getCachedMobileWebSession(url: string): Promise<BrowserSes
   if (!isWenku8) return null;
   const result = await readCookieHeader([url, ...WENKU8_COOKIE_URLS]);
   if (!result.cookie || !result.hasLogin || !result.hasClearance) return null;
+  const userAgent = await SecureStore.getItemAsync(WENKU8_USER_AGENT_KEY);
+  if (!userAgent) return null;
   return {
     cookie: result.cookie,
-    userAgent: MOBILE_WEB_SESSION_USER_AGENT,
+    userAgent,
     cached: true,
   };
+}
+
+export async function saveMobileWebSessionUserAgent(userAgent: string): Promise<void> {
+  const normalized = userAgent.trim();
+  if (!normalized) return;
+  await SecureStore.setItemAsync(WENKU8_USER_AGENT_KEY, normalized);
 }
 
 export interface MobileWebSessionRequest {

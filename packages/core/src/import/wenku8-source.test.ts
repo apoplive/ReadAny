@@ -147,7 +147,7 @@ describe("Wenku8Client", () => {
     const page = await client.page(WENKU8_SOURCE_URL);
 
     expect(fetcher).toHaveBeenCalledWith(
-      "https://www.wenku8.cc/modules/article/articlelist.php?page=1",
+      "https://www.wenku8.net/modules/article/articlelist.php?page=1",
       expect.objectContaining({ timeoutMs: 30_000 }),
     );
     expect(page.books[0]).toMatchObject({
@@ -175,10 +175,10 @@ describe("Wenku8Client", () => {
     await client.page("wenku8://list/allvisit");
 
     expect(fetcher.mock.calls[0]?.[0]).toBe(
-      "https://www.wenku8.cc/modules/article/toplist.php?sort=postdate&page=1",
+      "https://www.wenku8.net/modules/article/toplist.php?sort=postdate&page=1",
     );
     expect(fetcher.mock.calls[1]?.[0]).toBe(
-      "https://www.wenku8.cc/modules/article/toplist.php?sort=allvisit&page=1",
+      "https://www.wenku8.net/modules/article/toplist.php?sort=allvisit&page=1",
     );
   });
 

@@ -14,7 +14,7 @@ import { type DownloadedBook, OpdsError } from "./opds-client";
 
 export const WENKU8_SOURCE_URL = "wenku8://catalog";
 
-const WENKU8_HOSTS = ["https://www.wenku8.cc", "https://www.wenku8.net", "https://www.wenku8.com"];
+const WENKU8_HOSTS = ["https://www.wenku8.net", "https://www.wenku8.cc", "https://www.wenku8.com"];
 const MAX_EPUB_BYTES = 300 * 1024 * 1024;
 const WENKU8_SEARCH_INTERVAL_MS = 5_000;
 const WENKU8_NAVIGATION = [
