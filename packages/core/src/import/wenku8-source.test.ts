@@ -167,6 +167,33 @@ describe("Wenku8Client", () => {
     ]);
   });
 
+  it("parses the current Wenku8 grid markup without an implicit tbody", async () => {
+    const html = `<html><body><div id="content"><table class="grid"><tr><td>
+      <div style="float:left">
+        <div><a href="/book/4587.htm" title="魔镜"><img src="cover.jpg"/></a></div>
+        <div>
+          <b><a href="/book/4587.htm" title="魔镜">魔镜</a></b>
+          <p>作者:三秋缒/分类:其他文库</p>
+          <p>更新:2026-12-31/字数:130K/连载中</p>
+          <p>Tags:<span>科幻 校园</span></p>
+          <p>简介:大学生片平伊织是公认的美男子。</p>
+          <p><a href="/book/4587.htm">我要阅读</a></p>
+        </div>
+      </div>
+    </td></tr></table></div></body></html>`;
+    const client = new Wenku8Client(vi.fn(async () => gbkResponse(html)));
+
+    const page = await client.page(WENKU8_SOURCE_URL);
+
+    expect(page.books).toHaveLength(1);
+    expect(page.books[0]).toMatchObject({
+      id: "4587",
+      title: "魔镜",
+      author: "三秋缒",
+      summary: "大学生片平伊织是公认的美男子。",
+    });
+  });
+
   it("opens the latest-book and ranked navigation entries", async () => {
     const fetcher = vi.fn(async (_url: string) => gbkResponse(listHtml));
     const client = new Wenku8Client(fetcher);

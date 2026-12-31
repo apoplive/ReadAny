@@ -169,9 +169,7 @@ function parseBookCards(html: string, pageUrlValue: URL): BookSourcePage {
   const $ = load(html);
   const books: BookSourceBook[] = [];
   const seen = new Set<string>();
-  const cards = $(
-    "#content > table > tbody > tr > td > div, #content table.grid > tbody > tr > td > div",
-  ).toArray();
+  const cards = $("#content table tr > td > div").toArray();
 
   for (const node of cards) {
     const card = $(node);
@@ -188,7 +186,11 @@ function parseBookCards(html: string, pageUrlValue: URL): BookSourcePage {
       .replace(/\s*[（(][^（()）]*[)）]\s*$/, "")
       .trim();
     if (!title) continue;
-    const authorLine = card.find("div > div:nth-child(2) > p:nth-child(2)").first().text().trim();
+    const paragraphs = card
+      .find("p")
+      .toArray()
+      .map((paragraph) => $(paragraph).text().trim());
+    const authorLine = paragraphs.find((text) => /(?:小说作者|作者)\s*[:：]/.test(text)) ?? "";
     const author =
       authorLine.match(/(?:小说作者|作者)\s*[:：]\s*([^/]+)/)?.[1]?.trim() ||
       authorLine
@@ -197,18 +199,7 @@ function parseBookCards(html: string, pageUrlValue: URL): BookSourcePage {
         .trim() ||
       "";
     const summary =
-      card
-        .find("div > div:nth-child(2) > p:nth-child(5)")
-        .first()
-        .text()
-        .replace(/^\s*简介\s*[:：]\s*/, "")
-        .trim() ||
-      card
-        .find("p")
-        .toArray()
-        .map((paragraph) => $(paragraph).text().trim())
-        .find((text) => /^简介\s*[:：]/.test(text))
-        ?.replace(/^\s*简介\s*[:：]\s*/, "") ||
+      paragraphs.find((text) => /^简介\s*[:：]/.test(text))?.replace(/^\s*简介\s*[:：]\s*/, "") ||
       "";
     books.push({
       id,
