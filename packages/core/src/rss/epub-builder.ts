@@ -24,6 +24,10 @@ export interface BuildEpubOptions {
   /** Publication/site URL, stored as the dc:source. */
   source?: string;
   description?: string;
+  cover?: {
+    bytes: Uint8Array;
+    mediaType: string;
+  };
 }
 
 const encoder = new TextEncoder();
@@ -85,6 +89,23 @@ export async function buildEpub(
   const spineItems: string[] = [];
   const navItems: string[] = [];
   const ncxPoints: string[] = [];
+  let coverItem = "";
+  let coverMetadata = "";
+
+  if (options.cover) {
+    const extensionByType: Record<string, string> = {
+      "image/gif": "gif",
+      "image/jpeg": "jpg",
+      "image/png": "png",
+      "image/webp": "webp",
+    };
+    const requestedType = options.cover.mediaType.toLowerCase();
+    const mediaType = extensionByType[requestedType] ? requestedType : "image/jpeg";
+    const coverHref = `cover.${extensionByType[mediaType]}`;
+    entries.push({ name: `OEBPS/${coverHref}`, data: options.cover.bytes });
+    coverItem = `<item id="cover-image" href="${coverHref}" media-type="${mediaType}" properties="cover-image"/>`;
+    coverMetadata = '<meta name="cover" content="cover-image"/>';
+  }
 
   for (let index = 0; index < chapters.length; index++) {
     const chapter = chapters[index];
@@ -151,9 +172,11 @@ export async function buildEpub(
     ${options.author ? `<dc:creator>${esc(options.author)}</dc:creator>` : ""}
     ${options.source ? `<dc:source>${esc(options.source)}</dc:source>` : ""}
     ${options.description ? `<dc:description>${esc(options.description)}</dc:description>` : ""}
+    ${coverMetadata}
     <meta property="dcterms:modified">${new Date().toISOString().replace(/\.\d+Z$/, "Z")}</meta>
   </metadata>
   <manifest>
+    ${coverItem}
     ${manifestItems.join("\n    ")}
   </manifest>
   <spine toc="ncx">

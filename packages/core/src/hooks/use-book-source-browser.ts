@@ -28,6 +28,10 @@ export interface UseBookSourceBrowserResult {
   back: () => void;
   reload: () => Promise<boolean>;
   download: (book: BookSourceBook, download: BookSourceDownload) => Promise<DownloadedBook | null>;
+  getDownloadOptions: (
+    book: BookSourceBook,
+    download: BookSourceDownload,
+  ) => Promise<BookSourceDownload[] | null>;
   clearError: () => void;
   reset: () => void;
 }
@@ -142,6 +146,14 @@ export function useBookSourceBrowser(): UseBookSourceBrowserResult {
     [adapter, run],
   );
 
+  const getDownloadOptions = useCallback(
+    async (book: BookSourceBook, item: BookSourceDownload) => {
+      if (!adapter?.getDownloadOptions) return [];
+      return run((signal) => adapter.getDownloadOptions?.(book, item, signal) ?? Promise.resolve([]));
+    },
+    [adapter, run],
+  );
+
   return {
     adapter,
     page,
@@ -156,6 +168,7 @@ export function useBookSourceBrowser(): UseBookSourceBrowserResult {
     back,
     reload,
     download,
+    getDownloadOptions,
     clearError,
     reset,
   };

@@ -112,6 +112,7 @@
       "catalogUrl": "轻小说目录 JSON URL",
       "openCatalog": "打开轻小说书源",
       "catalog": "轻小说目录",
+      "chooseDownload": "选择下载范围",
       "search": "搜索轻小说",
       "badFeed": "该地址没有返回有效的轻小说目录。",
       "sessionTitle": "验证并登录轻小说文库",

@@ -68,6 +68,11 @@ export interface BookSourceAdapter {
     download: BookSourceDownload,
     signal?: AbortSignal,
   ): Promise<DownloadedBook>;
+  getDownloadOptions?(
+    book: BookSourceBook,
+    download: BookSourceDownload,
+    signal?: AbortSignal,
+  ): Promise<BookSourceDownload[]>;
   upload?(book: BookSourceUpload, signal?: AbortSignal): Promise<{ location?: string }>;
 }
 

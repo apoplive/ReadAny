@@ -14,6 +14,27 @@ export interface CharacterDetection {
   identity: string;
 }
 
+export function mergeCharacterDetections(
+  base: CharacterDetection[],
+  additions: CharacterDetection[],
+): CharacterDetection[] {
+  const merged = new Map<string, CharacterDetection>();
+  for (const detection of [...base, ...additions]) {
+    const name = detection.name.trim();
+    if (!name) continue;
+    const key = name.toLocaleLowerCase();
+    const existing = merged.get(key);
+    merged.set(key, {
+      name: existing?.name || name,
+      aliases: Array.from(
+        new Set([...(existing?.aliases ?? []), ...detection.aliases].map((alias) => alias.trim())),
+      ).filter((alias) => alias && alias.toLocaleLowerCase() !== key),
+      identity: detection.identity.trim() || existing?.identity || "",
+    });
+  }
+  return Array.from(merged.values());
+}
+
 export interface AnalyzeCharactersInput {
   bookTitle: string;
   chapterIndex: number;

@@ -102,6 +102,10 @@ function CatalogImportDialog({
   const [error, setError] = useState("");
   const [importing, setImporting] = useState(false);
   const [imported, setImported] = useState<Set<string>>(new Set());
+  const [downloadChoices, setDownloadChoices] = useState<{
+    book: BookSourceBook;
+    downloads: BookSourceDownload[];
+  } | null>(null);
   const [directUrl, setDirectUrl] = useState("");
   const [directBusy, setDirectBusy] = useState(false);
   const autoConnected = useRef(false);
@@ -118,6 +122,7 @@ function CatalogImportDialog({
     search: searchSource,
     back,
     download,
+    getDownloadOptions,
     clearError,
     reset,
   } = useBookSourceBrowser();
@@ -233,9 +238,9 @@ function CatalogImportDialog({
     const key = `${book.id}:${acquisition.href}`;
     setImporting(true);
     setError("");
-    const downloaded = await download(book, acquisition);
     let workspace = "";
     try {
+      const downloaded = await download(book, acquisition);
       if (!downloaded) return;
       workspace = await join(await tempDir(), `readany-opds-${Date.now()}`);
       await mkdir(workspace, { recursive: true });
@@ -254,11 +259,28 @@ function CatalogImportDialog({
         }),
       );
     } catch (cause) {
+      console.warn("[OPDS] Book source download or import failed", {
+        source: isLightNovel ? "light-novel" : "opds",
+        book: book.title,
+        format: acquisition.format,
+        cause,
+      });
       setError(errorMessage(t, cause, isLightNovel));
     } finally {
       if (workspace) await remove(workspace, { recursive: true }).catch(() => {});
       setImporting(false);
     }
+  };
+
+  const prepareDownload = async (book: BookSourceBook, acquisition: BookSourceDownload) => {
+    if (importing) return;
+    const choices = await getDownloadOptions(book, acquisition);
+    if (choices === null) return;
+    if (choices.length === 0) {
+      await importAcquisition(book, acquisition);
+      return;
+    }
+    setDownloadChoices({ book, downloads: choices });
   };
 
   const importDirectUrl = async () => {
@@ -517,9 +539,7 @@ function CatalogImportDialog({
                 disabled={busy || !sourceName.trim() || !address.trim()}
               >
                 <Save className="size-4" />
-                {savedSource
-                  ? t("common.save", "保存")
-                  : t("library.opds.saveSource", "保存书库")}
+                {savedSource ? t("common.save", "保存") : t("library.opds.saveSource", "保存书库")}
               </Button>
             </div>
           </div>
@@ -623,7 +643,7 @@ function CatalogImportDialog({
                             size="sm"
                             variant="outline"
                             disabled={busy || imported.has(key)}
-                            onClick={() => void importAcquisition(book, acquisition)}
+                            onClick={() => void prepareDownload(book, acquisition)}
                           >
                             {imported.has(key)
                               ? t("library.opds.added", "已导入")
@@ -659,6 +679,40 @@ function CatalogImportDialog({
             {displayedError}
           </p>
         )}
+
+        <Dialog
+          open={downloadChoices !== null}
+          onOpenChange={(open) => {
+            if (!open) setDownloadChoices(null);
+          }}
+        >
+          <DialogContent className="sm:max-w-lg">
+            <DialogHeader>
+              <DialogTitle>
+                {t("library.lightNovel.chooseDownload", "选择下载范围")}
+              </DialogTitle>
+              <DialogDescription>{downloadChoices?.book.title}</DialogDescription>
+            </DialogHeader>
+            <div className="max-h-[55vh] space-y-2 overflow-auto pr-1">
+              {downloadChoices?.downloads.map((choice, index) => (
+                <Button
+                  key={choice.id}
+                  type="button"
+                  variant={index === 0 ? "default" : "outline"}
+                  className="h-auto w-full justify-start whitespace-normal py-3 text-left"
+                  disabled={busy}
+                  onClick={() => {
+                    const book = downloadChoices.book;
+                    setDownloadChoices(null);
+                    void importAcquisition(book, choice);
+                  }}
+                >
+                  {choice.title || choice.format.toUpperCase()}
+                </Button>
+              ))}
+            </div>
+          </DialogContent>
+        </Dialog>
       </DialogContent>
     </Dialog>
   );

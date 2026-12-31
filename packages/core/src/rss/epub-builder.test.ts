@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader } from "@zip.js/zip.js";
+import { describe, expect, it } from "vitest";
 import { buildEpub } from "./epub-builder";
 
 async function readEntries(bytes: Uint8Array): Promise<Map<string, string>> {
@@ -53,6 +53,20 @@ describe("buildEpub", () => {
     const files = await readEntries(bytes);
     expect(files.get("OEBPS/content.opf")).toContain("<dc:title>T &amp; T</dc:title>");
     expect(files.get("OEBPS/art1.xhtml")).toContain("<h1>A &amp; B &lt;C&gt;</h1>");
+  });
+
+  it("embeds cover images in the manifest and EPUB2 metadata", async () => {
+    const cover = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    const bytes = await buildEpub([{ title: "正文", bodyHtml: "<p>x</p>" }], {
+      title: "有封面的书",
+      cover: { bytes: cover, mediaType: "image/jpeg" },
+    });
+    const files = await readEntries(bytes);
+    const opf = files.get("OEBPS/content.opf") ?? "";
+
+    expect(files.has("OEBPS/cover.jpg")).toBe(true);
+    expect(opf).toContain('href="cover.jpg" media-type="image/jpeg" properties="cover-image"');
+    expect(opf).toContain('<meta name="cover" content="cover-image"/>');
   });
 
   it("includes a toc.ncx and nav outline listing every chapter", async () => {

@@ -17,6 +17,8 @@ export const WENKU8_SOURCE_URL = "wenku8://catalog";
 const WENKU8_HOSTS = ["https://www.wenku8.net", "https://www.wenku8.cc", "https://www.wenku8.com"];
 const MAX_EPUB_BYTES = 300 * 1024 * 1024;
 const WENKU8_SEARCH_INTERVAL_MS = 5_000;
+const WENKU8_CHAPTER_CONCURRENCY = 2;
+const WENKU8_CHAPTER_DELAY_MS = 200;
 const WENKU8_NAVIGATION = [
   { title: "轻小说列表", href: "wenku8://list/catalog" },
   { title: "最新小说", href: "wenku8://list/postdate" },
@@ -47,6 +49,22 @@ type SessionProvider = (
   url: string,
   options?: { forceRefresh?: boolean },
 ) => Promise<BrowserSession>;
+
+interface Wenku8Chapter {
+  id: string;
+  title: string;
+  url: string;
+}
+
+interface Wenku8Volume {
+  title: string;
+  chapters: Wenku8Chapter[];
+}
+
+interface Wenku8Catalog {
+  volumes: Wenku8Volume[];
+  url: URL;
+}
 
 async function defaultSessionProvider(
   url: string,
@@ -147,6 +165,115 @@ function bookIdFromHref(href: string | undefined): string | undefined {
 function safeFilename(title: string): string {
   const value = title.replace(/[\\/:*?"<>|%\p{Cc}]/gu, "_").trim() || "light-novel";
   return `${Array.from(value).slice(0, 80).join("")}.epub`;
+}
+
+function parseWenku8Catalog(html: string, catalogUrl: URL): Wenku8Volume[] {
+  const $ = load(html);
+  const catalogDirectory = new URL("./", catalogUrl);
+  const seen = new Set<string>();
+  const volumes: Wenku8Volume[] = [];
+  let currentVolume: Wenku8Volume | undefined;
+
+  const parseChapter = (link: ReturnType<typeof $>): Wenku8Chapter | undefined => {
+    const href = link.attr("href") || "";
+    let chapterUrl: URL;
+    try {
+      chapterUrl = new URL(href, catalogUrl);
+    } catch {
+      return undefined;
+    }
+    if (chapterUrl.origin !== catalogDirectory.origin) return undefined;
+    if (!chapterUrl.pathname.startsWith(catalogDirectory.pathname)) return undefined;
+    const relativePath = chapterUrl.pathname.slice(catalogDirectory.pathname.length);
+    const chapterId = relativePath.match(/^(\d+)\.htm$/)?.[1];
+    const title = link.text().replace(/\s+/g, " ").trim();
+    if (!chapterId || !title || seen.has(chapterId)) return undefined;
+    seen.add(chapterId);
+    return { id: chapterId, title, url: chapterUrl.href };
+  };
+
+  for (const row of $("table tr").toArray()) {
+    const rowElement = $(row);
+    const volumeTitle = rowElement.find("td.vcss").first().text().replace(/\s+/g, " ").trim();
+    if (volumeTitle) {
+      currentVolume = { title: volumeTitle, chapters: [] };
+      volumes.push(currentVolume);
+      continue;
+    }
+    const links = rowElement.find("td.ccss a[href]").length
+      ? rowElement.find("td.ccss a[href]").toArray()
+      : rowElement.find("a[href]").toArray();
+    for (const node of links) {
+      const chapter = parseChapter($(node));
+      if (!chapter) continue;
+      if (!currentVolume) {
+        currentVolume = { title: "", chapters: [] };
+        volumes.push(currentVolume);
+      }
+      currentVolume.chapters.push(chapter);
+    }
+  }
+
+  if (volumes.length === 0) {
+    const fallback: Wenku8Volume = { title: "", chapters: [] };
+    for (const node of $("a[href]").toArray()) {
+      const chapter = parseChapter($(node));
+      if (chapter) fallback.chapters.push(chapter);
+    }
+    if (fallback.chapters.length) volumes.push(fallback);
+  }
+
+  return volumes.filter((volume) => volume.chapters.length > 0);
+}
+
+function selectedVolume(href: string): "all" | number {
+  try {
+    const value = new URL(href).searchParams.get("volume");
+    if (value === "all" || value === null) return "all";
+    const index = Number.parseInt(value, 10);
+    return Number.isInteger(index) && index >= 0 ? index : "all";
+  } catch {
+    return "all";
+  }
+}
+
+function inferImageMediaType(bytes: Uint8Array, declared?: string): string | undefined {
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    return "image/png";
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return "image/webp";
+  }
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38
+  ) {
+    return "image/gif";
+  }
+  const normalized = declared?.split(";")[0]?.trim().toLowerCase();
+  return normalized?.startsWith("image/") ? normalized : undefined;
 }
 
 function pageUrl(base: URL, page: number): string {
@@ -381,7 +508,7 @@ export class Wenku8Client {
                 // Keep trying the remaining hosts without a browser session.
               }
               if (retryWithSession) break;
-            } else if (this.webSession?.cached && !forceSessionRefreshAttempted) {
+            } else if (this.webSession && !forceSessionRefreshAttempted) {
               forceSessionRefreshAttempted = true;
               try {
                 await this.refreshWebSession(true);
@@ -407,6 +534,78 @@ export class Wenku8Client {
     if (blockedByChallenge) throw new BookSourceError("blocked");
     if (lastStatus === 403) throw new OpdsError("permission");
     throw new OpdsError("http");
+  }
+
+  private async requestImage(url: string, signal?: AbortSignal) {
+    let response: Response;
+    try {
+      response = await this.fetcher(url, {
+        headers: {
+          Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+          "User-Agent": WENKU8_BROWSER_HEADERS["User-Agent"],
+          Referer: `${this.base.origin}/`,
+        },
+        redirect: "follow",
+        signal,
+        timeoutMs: 30_000,
+      });
+    } catch {
+      return undefined;
+    }
+    if (!response.ok) return undefined;
+    const declaredLength = Number(response.headers.get("content-length") || 0);
+    if (declaredLength > 10 * 1024 * 1024) return undefined;
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (!bytes.length || bytes.byteLength > 10 * 1024 * 1024) return undefined;
+    const mediaType = inferImageMediaType(bytes, response.headers.get("content-type") || undefined);
+    return mediaType ? { bytes, mediaType } : undefined;
+  }
+
+  private async loadCatalog(
+    id: string,
+    signal?: AbortSignal,
+    catalogUrl?: string,
+  ): Promise<Wenku8Catalog> {
+    const target =
+      catalogUrl ||
+      new URL(`/novel/${Math.floor(Number(id) / 1000)}/${id}/index.htm`, this.base).href;
+    const { html, url } = await this.requestHtml(target, signal);
+    const volumes = parseWenku8Catalog(html, url);
+    if (!volumes.length) throw new OpdsError("feed");
+    return { volumes, url };
+  }
+
+  private async loadCover(id: string, catalog: Wenku8Catalog, signal?: AbortSignal) {
+    const category = catalog.url.pathname.match(/\/novel\/(\d+)\//)?.[1];
+    if (category) {
+      const direct = await this.requestImage(
+        `https://img.wenku8.com/image/${category}/${id}/${id}s.jpg`,
+        signal,
+      );
+      if (direct) return direct;
+    }
+
+    try {
+      const detailUrl = new URL(`/book/${id}.htm`, this.base).href;
+      const { html, url } = await this.requestHtml(detailUrl, signal);
+      const $ = load(html);
+      const images = $("#content img[src], .bookimg img[src]").toArray();
+      for (const node of images) {
+        const src = $(node).attr("src");
+        if (!src) continue;
+        let imageUrl: string;
+        try {
+          imageUrl = new URL(src, url).href;
+        } catch {
+          continue;
+        }
+        const image = await this.requestImage(imageUrl, signal);
+        if (image) return image;
+      }
+    } catch {
+      // A missing cover must not prevent the EPUB from being downloaded.
+    }
+    return undefined;
   }
 
   async page(href: string, signal?: AbortSignal): Promise<BookSourcePage> {
@@ -455,6 +654,40 @@ export class Wenku8Client {
     });
   }
 
+  async getDownloadOptions(
+    _book: Pick<BookSourceBook, "title" | "author">,
+    download: Pick<BookSourceDownload, "href">,
+    signal?: AbortSignal,
+  ): Promise<BookSourceDownload[]> {
+    const id = bookIdFromHref(download.href);
+    if (!id) throw new OpdsError("download");
+    const catalog = await this.loadCatalog(id, signal);
+    const volumeCount = catalog.volumes.filter((volume) => volume.title).length;
+    const base = `wenku8://book/${id}`;
+    const label = volumeCount > 1 ? `整套 EPUB（${volumeCount} 卷）` : "整套 EPUB";
+    const choices: BookSourceDownload[] = [
+      {
+        id: `${id}:epub:all`,
+        href: `${base}?volume=all`,
+        type: "application/epub+zip",
+        format: "epub",
+        title: label,
+      },
+    ];
+    if (catalog.volumes.length > 1 || catalog.volumes.some((volume) => volume.title)) {
+      catalog.volumes.forEach((volume, index) => {
+        choices.push({
+          id: `${id}:epub:volume-${index}`,
+          href: `${base}?volume=${index}`,
+          type: "application/epub+zip",
+          format: "epub",
+          title: volume.title || `第 ${index + 1} 卷`,
+        });
+      });
+    }
+    return choices;
+  }
+
   async download(
     book: Pick<BookSourceBook, "title" | "author">,
     download: Pick<BookSourceDownload, "href">,
@@ -462,39 +695,18 @@ export class Wenku8Client {
   ): Promise<DownloadedBook> {
     const id = bookIdFromHref(download.href);
     if (!id) throw new OpdsError("download");
-    const catalogUrl = new URL(`/novel/${Math.floor(Number(id) / 1000)}/${id}/index.htm`, this.base)
-      .href;
-    const { html: catalogHtml, url: resolvedCatalogUrl } = await this.requestHtml(
-      catalogUrl,
-      signal,
-    );
-    const $ = load(catalogHtml);
-    const chapterLinks: Array<{ id: string; title: string; url: string }> = [];
-    const seen = new Set<string>();
-    const catalogDirectory = new URL("./", resolvedCatalogUrl);
-    for (const node of $("a[href]").toArray()) {
-      const link = $(node);
-      const href = link.attr("href") || "";
-      let chapterUrl: URL;
-      try {
-        chapterUrl = new URL(href, resolvedCatalogUrl);
-      } catch {
-        continue;
-      }
-      if (chapterUrl.origin !== catalogDirectory.origin) continue;
-      if (!chapterUrl.pathname.startsWith(catalogDirectory.pathname)) continue;
-      const relativePath = chapterUrl.pathname.slice(catalogDirectory.pathname.length);
-      const chapterId = relativePath.match(/^(\d+)\.htm$/)?.[1];
-      const title = link.text().trim();
-      if (!chapterId || !title || seen.has(chapterId)) continue;
-      seen.add(chapterId);
-      chapterLinks.push({ id: chapterId, title, url: chapterUrl.href });
-    }
+    const catalog = await this.loadCatalog(id, signal);
+    const selection = selectedVolume(download.href);
+    const volume = selection === "all" ? undefined : catalog.volumes[selection];
+    if (selection !== "all" && !volume) throw new OpdsError("download");
+    const selectedVolumes = volume ? [volume] : catalog.volumes;
+    const chapterLinks = selectedVolumes.flatMap((item) => item.chapters);
     if (!chapterLinks.length) throw new OpdsError("feed");
 
     const chapters: Array<{ title: string; bodyHtml: string; sourceUrl: string }> = [];
-    for (let start = 0; start < chapterLinks.length; start += 4) {
-      const batch = chapterLinks.slice(start, start + 4);
+    for (let start = 0; start < chapterLinks.length; start += WENKU8_CHAPTER_CONCURRENCY) {
+      if (start > 0) await waitFor(WENKU8_CHAPTER_DELAY_MS, signal);
+      const batch = chapterLinks.slice(start, start + WENKU8_CHAPTER_CONCURRENCY);
       const loaded = await Promise.all(
         batch.map(async (chapter) => {
           const { html, url } = await this.requestHtml(chapter.url, signal);
@@ -508,14 +720,17 @@ export class Wenku8Client {
     }
     if (!chapters.length) throw new OpdsError("download");
 
+    const cover = await this.loadCover(id, catalog, signal);
+    const title = volume?.title ? `${book.title} - ${volume.title}` : book.title;
     const bytes = await buildEpub(chapters, {
-      title: book.title,
+      title,
       author: book.author || undefined,
       language: "zh",
-      source: resolvedCatalogUrl.href,
+      source: catalog.url.href,
+      cover,
     });
     if (bytes.byteLength > MAX_EPUB_BYTES) throw new OpdsError("size");
-    return { bytes, format: "epub", filename: safeFilename(book.title) };
+    return { bytes, format: "epub", filename: safeFilename(title) };
   }
 }
 
@@ -536,6 +751,8 @@ export function createWenku8SourceAdapter(username = "", password = ""): BookSou
     defaultHref: WENKU8_SOURCE_URL,
     page: (href, signal) => wrap(() => client.page(href, signal)),
     search: (query, signal) => wrap(() => client.search(query, signal)),
+    getDownloadOptions: (book, download, signal) =>
+      wrap(() => client.getDownloadOptions(book, download, signal)),
     download: (book, download, signal) => wrap(() => client.download(book, download, signal)),
   };
 }

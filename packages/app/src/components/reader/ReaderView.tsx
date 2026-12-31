@@ -1357,6 +1357,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
       const sectionTotal = detail.section?.total;
 
       currentSectionIndexRef.current = sectionIndex;
+      setCurrentSectionIndex((previous) => (previous === sectionIndex ? previous : sectionIndex));
       if (typeof sectionTotal === "number" && Number.isFinite(sectionTotal)) {
         currentSectionTotalRef.current = sectionTotal;
         setCurrentSectionTotal((prev) => (prev === sectionTotal ? prev : sectionTotal));

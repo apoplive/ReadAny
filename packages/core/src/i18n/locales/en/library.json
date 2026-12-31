@@ -113,6 +113,7 @@
       "catalogUrl": "Light Novel Catalog JSON URL",
       "openCatalog": "Open Light Novel Source",
       "catalog": "Light Novel Catalog",
+      "chooseDownload": "Choose Download Scope",
       "search": "Search Light Novels",
       "badFeed": "This address did not return a valid light-novel catalog.",
       "sessionTitle": "Verify and sign in to Wenku8",

@@ -6,6 +6,7 @@ import {
   findCharacterAppearances,
   findCharacterNameMatch,
   isCharacterAppearanceVerified,
+  mergeCharacterDetections,
   responseText,
 } from "./character-lens-service";
 
@@ -133,6 +134,21 @@ describe("character lens matching", () => {
         },
       ),
     ).resolves.toBeNull();
+  });
+
+  it("merges known vector characters with new characters from incremental AI analysis", () => {
+    const detections = mergeCharacterDetections(
+      [{ name: "Ann", aliases: ["Annie"], identity: "protagonist" }],
+      [
+        { name: "ann", aliases: ["小安"], identity: "" },
+        { name: "Ben", aliases: [], identity: "Ann's brother" },
+      ],
+    );
+
+    expect(detections).toEqual([
+      { name: "Ann", aliases: ["Annie", "小安"], identity: "protagonist" },
+      { name: "Ben", aliases: [], identity: "Ann's brother" },
+    ]);
   });
 });
 

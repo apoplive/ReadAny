@@ -2554,6 +2554,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             detectCharactersWithVectorIndex,
             findCharacterAppearances,
             findCharacterNameMatch,
+            mergeCharacterDetections,
           } = await import("@readany/core/services/character-lens-service");
           const { saveCharacterLensNote: saveCharacterNote } = await import(
             "@readany/core/services/lens-note-service"
@@ -2563,30 +2564,28 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           const titleForIndex = getChapterTitleForIndex;
 
           const knownProfiles = store.getBookProfiles(bookKey);
-          let detections = await detectCharactersWithVectorIndex({
+          const vectorDetections = await detectCharactersWithVectorIndex({
             bookId: bookKey,
             sectionIndex,
             chapterText,
             knownProfiles,
           });
-          let analysisSource: "vector" | "chapter-ai" = "vector";
-          if (detections === null) {
-            analysisSource = "chapter-ai";
-            detections = await analyzeCharactersWithAI(aiConfig, {
-              bookTitle:
-                typeof bookDoc.metadata.title === "string"
-                  ? bookDoc.metadata.title
-                  : Object.values(bookDoc.metadata.title)[0] || bookKey,
-              chapterIndex: sectionIndex,
-              chapterTitle,
-              chapterText,
-              knownProfiles,
-              chapterTitles: Array.from({ length: sectionIndex + 1 }, (_, index) => ({
-                index,
-                title: titleForIndex(index),
-              })),
-            });
-          }
+          const aiDetections = await analyzeCharactersWithAI(aiConfig, {
+            bookTitle:
+              typeof bookDoc.metadata.title === "string"
+                ? bookDoc.metadata.title
+                : Object.values(bookDoc.metadata.title)[0] || bookKey,
+            chapterIndex: sectionIndex,
+            chapterTitle,
+            chapterText,
+            knownProfiles,
+            chapterTitles: Array.from({ length: sectionIndex + 1 }, (_, index) => ({
+              index,
+              title: titleForIndex(index),
+            })),
+          });
+          const detections = mergeCharacterDetections(vectorDetections ?? [], aiDetections);
+          const analysisSource = vectorDetections === null ? "chapter-ai" : "vector+ai";
           onCharacterLensStatusRef.current?.({
             phase: "analyzing",
             sectionIndex,
@@ -2747,15 +2746,27 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
 
     useEffect(() => {
       analyzeCurrentCharacterLensRef.current = async (force = false) => {
-        const contents = viewRef.current?.renderer?.getContents?.() ?? [];
+        const contents = (viewRef.current?.renderer?.getContents?.() ?? []) as Array<{
+          doc?: Document;
+          index?: number;
+        }>;
+        if (force) {
+          const renderer = viewRef.current?.renderer as { index?: number } | undefined;
+          const activeIndex = typeof renderer?.index === "number" ? renderer.index : null;
+          const content =
+            (activeIndex !== null
+              ? contents.find((item) => item.index === activeIndex)
+              : undefined) ?? contents[0];
+          if (content?.doc) {
+            const sectionIndex = typeof content.index === "number" ? content.index : 0;
+            await analyzeCharacterLensDoc(content.doc as Document, sectionIndex, true);
+          }
+          return;
+        }
         for (const content of contents) {
           if (content?.doc) {
             const sectionIndex = typeof content.index === "number" ? content.index : 0;
-            if (force) {
-              await analyzeCharacterLensDoc(content.doc as Document, sectionIndex, true);
-            } else {
-              scheduleCharacterLens(content.doc as Document, sectionIndex, 0);
-            }
+            scheduleCharacterLens(content.doc as Document, sectionIndex, 0);
           }
         }
       };

@@ -1,3 +1,4 @@
+import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader } from "@zip.js/zip.js";
 import str2gbk from "str2gbk";
 import { describe, expect, it, vi } from "vitest";
 import { WENKU8_SOURCE_URL, Wenku8Client } from "./wenku8-source";
@@ -104,6 +105,38 @@ describe("Wenku8Client", () => {
     expect(fetcher.mock.calls[1]?.[1]).toMatchObject({
       headers: expect.objectContaining({ Cookie: "jieqiUserInfo=login-token" }),
     });
+  });
+
+  it("forces a fresh browser session when credentials expire during download", async () => {
+    const catalog = `<html><body><a href="/book/12345.htm">返回书页</a><a href="100.htm">第一章</a></body></html>`;
+    const chapter = `<html><body><div id="title">第一章</div><div id="content">正文内容</div></body></html>`;
+    const challenge = () =>
+      new Response("<html><title>Just a moment...</title></html>", {
+        status: 403,
+        headers: { "cf-mitigated": "challenge" },
+      });
+    let catalogCalls = 0;
+    let chapterCalls = 0;
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.endsWith("index.htm")) {
+        catalogCalls += 1;
+        return catalogCalls === 1 ? challenge() : gbkResponse(catalog);
+      }
+      chapterCalls += 1;
+      return chapterCalls <= 2 ? challenge() : gbkResponse(chapter);
+    });
+    const sessionProvider = vi.fn(async (_url: string, options?: { forceRefresh?: boolean }) => ({
+      cookie: options?.forceRefresh ? "fresh-cookie" : "stale-cookie",
+    }));
+    const client = new Wenku8Client(fetcher, sessionProvider);
+
+    const book = await client.download(
+      { title: "测试轻小说", author: "测试作者" },
+      { href: "wenku8://book/12345" },
+    );
+
+    expect(book.format).toBe("epub");
+    expect(sessionProvider.mock.calls.some(([, options]) => options?.forceRefresh)).toBe(true);
   });
 
   it("accepts a logged-in catalog page that contains the sidebar login heading", async () => {
@@ -262,5 +295,55 @@ describe("Wenku8Client", () => {
     expect(book.format).toBe("epub");
     expect(book.filename).toBe("测试轻小说.epub");
     expect(Array.from(book.bytes.slice(0, 4))).toEqual([0x50, 0x4b, 0x03, 0x04]);
+  });
+
+  it("offers volume downloads and embeds the Wenku8 cover", async () => {
+    const catalog = `<html><body><div id="content"><table class="css">
+      <tr><td class="vcss">第一卷 相遇</td></tr>
+      <tr><td class="ccss"><a href="100.htm">第一章</a></td></tr>
+      <tr><td class="vcss">第二卷 离别</td></tr>
+      <tr><td class="ccss"><a href="200.htm">第二章</a></td></tr>
+    </table></div></body></html>`;
+    const chapter = `<html><body><div id="title">章节</div><div id="content">正文内容</div></body></html>`;
+    const coverBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.endsWith("index.htm")) return gbkResponse(catalog);
+      if (url.includes("img.wenku8.com")) {
+        return new Response(coverBytes as unknown as BodyInit, {
+          headers: { "content-type": "image/jpeg" },
+        });
+      }
+      return gbkResponse(chapter);
+    });
+    const client = new Wenku8Client(fetcher);
+    const book = { title: "测试轻小说", author: "测试作者" };
+    const acquisition = { href: "wenku8://book/12345" };
+
+    const options = await client.getDownloadOptions(book, acquisition);
+    expect(options.map((item) => item.title)).toEqual([
+      "整套 EPUB（2 卷）",
+      "第一卷 相遇",
+      "第二卷 离别",
+    ]);
+
+    const volume = await client.download(book, options[1]);
+    expect(volume.filename).toBe("测试轻小说 - 第一卷 相遇.epub");
+    expect(fetcher.mock.calls.some(([url]) => url.endsWith("100.htm"))).toBe(true);
+    expect(fetcher.mock.calls.some(([url]) => url.endsWith("200.htm"))).toBe(false);
+
+    const reader = new ZipReader(new Uint8ArrayReader(volume.bytes));
+    try {
+      const entries = await reader.getEntries();
+      const opf = entries.find((entry) => entry.filename === "OEBPS/content.opf");
+      expect(opf).toBeDefined();
+      if (!opf?.getData) throw new Error("Missing OPF entry");
+      const opfBytes = await opf.getData(new Uint8ArrayWriter());
+      const opfText = new TextDecoder().decode(opfBytes);
+      expect(opfText).toContain('properties="cover-image"');
+      expect(opfText).toContain('<meta name="cover" content="cover-image"/>');
+      expect(entries.some((entry) => entry.filename === "OEBPS/cover.jpg")).toBe(true);
+    } finally {
+      await reader.close();
+    }
   });
 });

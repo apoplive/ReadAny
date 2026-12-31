@@ -92,6 +92,10 @@ function CatalogImportBrowserScreen({
   const [directUrl, setDirectUrl] = useState("");
   const [localBusy, setLocalBusy] = useState(false);
   const [importingKey, setImportingKey] = useState<string | null>(null);
+  const [downloadChoices, setDownloadChoices] = useState<{
+    book: BookSourceBook;
+    downloads: BookSourceDownload[];
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const autoConnected = useRef(false);
   const preset = OPDS_PRESETS.find((item) => item.id === sourceId);
@@ -107,6 +111,7 @@ function CatalogImportBrowserScreen({
     search: searchSource,
     back,
     download,
+    getDownloadOptions,
     clearError,
     reset,
   } = useBookSourceBrowser();
@@ -507,6 +512,17 @@ function CatalogImportBrowserScreen({
     }
   };
 
+  const prepareDownload = async (book: BookSourceBook, acquisition: BookSourceDownload) => {
+    if (busy || importingKey) return;
+    const choices = await getDownloadOptions(book, acquisition);
+    if (choices === null) return;
+    if (choices.length === 0) {
+      await importAcquisition(book, acquisition);
+      return;
+    }
+    setDownloadChoices({ book, downloads: choices });
+  };
+
   const importDirect = async () => {
     if (busy || !directUrl.trim()) return;
     setLocalBusy(true);
@@ -843,7 +859,7 @@ function CatalogImportBrowserScreen({
                         <TouchableOpacity
                           key={key}
                           style={[s.acquisitionButton, (busy || importingKey) && { opacity: 0.55 }]}
-                          onPress={() => void importAcquisition(book, acquisition)}
+                          onPress={() => void prepareDownload(book, acquisition)}
                           disabled={busy || Boolean(importingKey)}
                         >
                           {loading && <Loader2Icon size={13} color={colors.primaryForeground} />}
@@ -852,6 +868,25 @@ function CatalogImportBrowserScreen({
                       );
                     })}
                   </View>
+                  {downloadChoices?.book.id === book.id && (
+                    <View style={s.acquisitionRow}>
+                      {downloadChoices.downloads.map((choice) => (
+                        <TouchableOpacity
+                          key={choice.id}
+                          style={[s.secondaryButton, busy && { opacity: 0.55 }]}
+                          onPress={() => {
+                            setDownloadChoices(null);
+                            void importAcquisition(book, choice);
+                          }}
+                          disabled={busy}
+                        >
+                          <Text style={s.secondaryText}>
+                            {choice.title || choice.format.toUpperCase()}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  )}
                 </View>
               ))}
               {page.next && (
