@@ -16,6 +16,7 @@ export interface RelocateEvent {
   tocItem?: { label?: string; href?: string; id?: number };
   pageItem?: { label?: string };
   cfi?: string;
+  textOffset?: number;
   textSnippet?: string;
 }
 
@@ -749,7 +750,7 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
   const setCharacterLensProfiles = useCallback(
     (
       profiles: Array<{ name: string; aliases: string[]; identity: string; personaId?: string }>,
-      mentions: Array<{
+      mentions?: Array<{
         mentionId: string;
         text: string;
         personaId: string;
@@ -758,15 +759,15 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
         sectionIndex: number;
         startOffset: number;
         endOffset: number;
-      }> = [],
+      }>,
     ) => {
       const profilesJson = JSON.stringify(profiles);
-      const mentionsJson = JSON.stringify(mentions);
+      const mentionsJson = mentions === undefined ? "null" : JSON.stringify(mentions);
       webViewRef.current?.injectJavaScript(`
         (function() {
           try {
             if (window.setCharacterLensProfiles) {
-              window.setCharacterLensProfiles(${JSON.stringify(profilesJson)}, ${JSON.stringify(mentionsJson)});
+              window.setCharacterLensProfiles(${JSON.stringify(profilesJson)}, ${mentionsJson});
             }
           } catch(e) { console.error('[WebView] setCharacterLensProfiles error:', e); }
         })();

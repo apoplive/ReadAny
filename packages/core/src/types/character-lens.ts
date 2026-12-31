@@ -214,6 +214,7 @@ export interface CharacterReadingPosition {
   bookVersion: string;
   sectionIndex: number;
   blockIndex?: number;
+  textOffset?: number;
   chapterCompleted?: boolean;
   cfi?: string;
 }

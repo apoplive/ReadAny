@@ -50,7 +50,12 @@ import { useCharacterLensStore } from "@readany/core/stores/character-lens-store
 import { useDictionaryStore } from "@readany/core/stores/dictionary-store";
 import { useRubyStore } from "@readany/core/stores/ruby-store";
 import { splitNarrationText } from "@readany/core/tts";
-import type { CharacterLensCardDetails, CitationPart, HighlightColor } from "@readany/core/types";
+import type {
+  CharacterLensCardDetails,
+  CharacterReadingPosition,
+  CitationPart,
+  HighlightColor,
+} from "@readany/core/types";
 import { eventBus } from "@readany/core/utils/event-bus";
 import { throttle } from "@readany/core/utils/throttle";
 import { Expand, X } from "lucide-react";
@@ -613,15 +618,22 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
 
   // Current section index for chapter translation
   const [currentSectionIndex, setCurrentSectionIndex] = useState(0);
+  const [currentTextOffset, setCurrentTextOffset] = useState<number | undefined>();
+  const [currentChapterCompleted, setCurrentChapterCompleted] = useState(false);
+  const characterReadingPosition = useMemo<CharacterReadingPosition>(
+    () => ({
+      bookVersion: characterBookVersion,
+      sectionIndex: currentSectionIndex,
+      textOffset: currentTextOffset,
+      chapterCompleted: currentChapterCompleted,
+    }),
+    [characterBookVersion, currentChapterCompleted, currentSectionIndex, currentTextOffset],
+  );
   const characterProfiles = useMemo(() => {
     if (characterKnowledge) {
       return buildVisibleCharacterLensProfiles(
         characterKnowledge,
-        {
-          bookVersion: characterBookVersion,
-          sectionIndex: currentSectionIndex,
-          chapterCompleted: true,
-        },
+        characterReadingPosition,
         (sectionIndex) =>
           sectionIndex === currentSectionIndex
             ? readerTab?.chapterTitle || `第 ${sectionIndex + 1} 章`
@@ -632,7 +644,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   }, [
     characterKnowledge,
     characterProfilesRecord,
-    characterBookVersion,
+    characterReadingPosition,
     currentSectionIndex,
     readerTab?.chapterTitle,
   ]);
@@ -917,46 +929,28 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   const selectedCharacterSummary = useMemo(() => {
     if (!characterKnowledge) return undefined;
     return (
-      getCharacterLensCardSummary(
-        characterKnowledge,
-        {
-          bookVersion: characterBookVersion,
-          sectionIndex: currentSectionIndex,
-          chapterCompleted: true,
-        },
-        {
-          mentionId: selectedCharacterMentionId ?? undefined,
-          personaId: selectedCharacterPersonaId ?? undefined,
-        },
-      ) ?? undefined
+      getCharacterLensCardSummary(characterKnowledge, characterReadingPosition, {
+        mentionId: selectedCharacterMentionId ?? undefined,
+        personaId: selectedCharacterPersonaId ?? undefined,
+      }) ?? undefined
     );
   }, [
     characterKnowledge,
-    characterBookVersion,
-    currentSectionIndex,
+    characterReadingPosition,
     selectedCharacterMentionId,
     selectedCharacterPersonaId,
   ]);
   const selectedCharacterDetails = useMemo<CharacterLensCardDetails | undefined>(() => {
     if (!characterKnowledge) return undefined;
     return (
-      getCharacterLensCardDetails(
-        characterKnowledge,
-        {
-          bookVersion: characterBookVersion,
-          sectionIndex: currentSectionIndex,
-          chapterCompleted: true,
-        },
-        {
-          mentionId: selectedCharacterMentionId ?? undefined,
-          personaId: selectedCharacterPersonaId ?? undefined,
-        },
-      ) ?? undefined
+      getCharacterLensCardDetails(characterKnowledge, characterReadingPosition, {
+        mentionId: selectedCharacterMentionId ?? undefined,
+        personaId: selectedCharacterPersonaId ?? undefined,
+      }) ?? undefined
     );
   }, [
     characterKnowledge,
-    characterBookVersion,
-    currentSectionIndex,
+    characterReadingPosition,
     selectedCharacterMentionId,
     selectedCharacterPersonaId,
   ]);
@@ -1437,6 +1431,15 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
 
       currentSectionIndexRef.current = sectionIndex;
       setCurrentSectionIndex((previous) => (previous === sectionIndex ? previous : sectionIndex));
+      setCurrentTextOffset(
+        detail.textOffset ?? (isFixedLayout ? Number.MAX_SAFE_INTEGER : undefined),
+      );
+      setCurrentChapterCompleted(
+        Boolean(
+          (isFixedLayout && !detail.location) ||
+            (detail.page && detail.page.total > 0 && detail.page.current >= detail.page.total),
+        ),
+      );
       if (typeof sectionTotal === "number" && Number.isFinite(sectionTotal)) {
         currentSectionTotalRef.current = sectionTotal;
         setCurrentSectionTotal((prev) => (prev === sectionTotal ? prev : sectionTotal));
@@ -1593,6 +1596,8 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
       // Reset chapter translation on section change
       currentSectionIndexRef.current = sectionIndex;
       setCurrentSectionIndex(sectionIndex);
+      setCurrentTextOffset(0);
+      setCurrentChapterCompleted(false);
       setTranslationReady(false);
       chapterTranslation.reset();
 
@@ -3285,6 +3290,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
                 ref={foliateRef}
                 bookKey={bookId}
                 characterBookVersion={book?.fileHash || `${bookId}:${book?.format || "book"}`}
+                characterPosition={characterReadingPosition}
                 bookDoc={bookDoc}
                 format={bookFormat}
                 viewSettings={viewSettingsWithFonts}

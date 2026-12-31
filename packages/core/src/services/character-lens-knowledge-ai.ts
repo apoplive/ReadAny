@@ -216,6 +216,10 @@ function normalizeBatch(
 
   for (const rawPersona of rawPersonaRecords) {
     const rawId = stringValue(rawPersona.id);
+    if (rawId && knownIds.has(rawId)) {
+      rawPersonaIds.set(rawId, rawId);
+      continue;
+    }
     const displayName = stringValue(rawPersona.displayName ?? rawPersona.name).slice(0, 80);
     if (!displayName) continue;
     const evidenceRecord = recordValue(rawPersona.firstEvidence);
@@ -233,16 +237,13 @@ function normalizeBatch(
         input.sectionIndex,
       ) ?? firstMentionAnchor(displayName);
     if (!anchor) continue;
-    const id =
-      rawId && knownIds.has(rawId)
-        ? rawId
-        : createCharacterEntityId(
-            "persona",
-            input.bookVersion,
-            rawId || displayName,
-            `${anchor.sectionIndex}`,
-            `${anchor.startOffset}`,
-          );
+    const id = createCharacterEntityId(
+      "persona",
+      input.bookVersion,
+      rawId || displayName,
+      `${anchor.sectionIndex}`,
+      `${anchor.startOffset}`,
+    );
     if (rawId) rawPersonaIds.set(rawId, id);
     rawPersonaMap.set(id, {
       id,

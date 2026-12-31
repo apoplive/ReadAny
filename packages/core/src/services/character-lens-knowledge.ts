@@ -73,15 +73,18 @@ export function createCharacterLensKnowledge(
 }
 
 export function isCharacterLocationVisible(
-  location: Pick<CharacterUnlockPoint, "sectionIndex" | "blockIndex">,
+  location: Pick<CharacterUnlockPoint, "sectionIndex" | "blockIndex" | "startOffset">,
   position: CharacterReadingPosition,
 ): boolean {
   if (location.sectionIndex < position.sectionIndex) return true;
   if (location.sectionIndex > position.sectionIndex) return false;
-  if (location.blockIndex === undefined || position.blockIndex === undefined) {
-    return position.chapterCompleted === true;
+  if (location.blockIndex !== undefined && position.blockIndex !== undefined) {
+    return location.blockIndex <= position.blockIndex;
   }
-  return location.blockIndex <= position.blockIndex;
+  if (location.startOffset !== undefined && position.textOffset !== undefined) {
+    return location.startOffset <= position.textOffset;
+  }
+  return position.chapterCompleted === true;
 }
 
 export function isCharacterAnchorVisible(
@@ -353,14 +356,12 @@ export function replaceCharacterAnalysisRange(
   }
 
   const mentions = { ...knowledge.mentions };
-  const removedMentionIds = new Set<string>();
   for (const mention of Object.values(mentions)) {
     if (
       mention.origin !== "manual" &&
       mention.origin !== "legacy" &&
       rangeContainsAnchor(batch.range, mention.anchor)
     ) {
-      removedMentionIds.add(mention.id);
       delete mentions[mention.id];
     }
   }
@@ -368,16 +369,13 @@ export function replaceCharacterAnalysisRange(
   const resolutions = Object.fromEntries(
     Object.entries(knowledge.resolutions).filter(([, resolution]) => {
       if (resolution.origin === "manual" || resolution.origin === "legacy") return true;
-      return (
-        !removedMentionIds.has(resolution.mentionId) &&
-        !rangeContainsUnlock(batch.range, resolution.unlockedAt)
-      );
+      return !rangeContainsUnlock(batch.range, resolution.unlockedAt);
     }),
   );
   const claims = Object.fromEntries(
     Object.entries(knowledge.claims).filter(([, claim]) => {
       if (claim.origin === "manual" || claim.origin === "legacy") return true;
-      return !rangeContainsAnchor(batch.range, claim.evidence.anchor);
+      return !rangeContainsUnlock(batch.range, claim.unlockedAt);
     }),
   );
   const scenes = Object.fromEntries(
@@ -398,13 +396,15 @@ export function replaceCharacterAnalysisRange(
       return !rangeContainsAnchor(batch.range, persona.firstEvidence.anchor);
     }),
   );
+  const mergedPersonas = { ...personas };
+  for (const persona of batch.personas) {
+    if (mergedPersonas[persona.id]) continue;
+    mergedPersonas[persona.id] = markAutomatic(persona, batch.id);
+  }
 
   return {
     ...knowledge,
-    personas: {
-      ...personas,
-      ...recordById(batch.personas.map((item) => markAutomatic(item, batch.id))),
-    },
+    personas: mergedPersonas,
     mentions: {
       ...mentions,
       ...recordById(batch.mentions.map((item) => markAutomatic(item, batch.id))),

@@ -34,7 +34,7 @@ import type {
   ChapterTranslationResult,
 } from "@readany/core/translation/chapter-translator";
 import { cleanText, isTTSFootnoteMarker, shouldSkipTTSNode } from "@readany/core/tts";
-import type { ViewSettings } from "@readany/core/types";
+import type { CharacterReadingPosition, ViewSettings } from "@readany/core/types";
 import { Overlayer } from "foliate-js/overlayer.js";
 import { marked } from "marked";
 /**
@@ -784,8 +784,23 @@ export interface RelocateDetail {
   page?: { current: number; total: number };
   tocItem?: { label?: string; href?: string; id?: number };
   cfi?: string;
+  textOffset?: number;
   time?: { section: number; total: number };
   range?: Range;
+}
+
+function getRelocateTextOffset(range: Range | undefined): number | undefined {
+  if (!range?.startContainer) return undefined;
+  const doc = range.startContainer.ownerDocument;
+  if (!doc?.body) return undefined;
+  try {
+    const prefix = doc.createRange();
+    prefix.selectNodeContents(doc.body);
+    prefix.setEnd(range.startContainer, range.startOffset);
+    return prefix.toString().length;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Section load event detail */
@@ -880,6 +895,7 @@ export interface FoliateViewerHandle {
 interface FoliateViewerProps {
   bookKey: string;
   characterBookVersion?: string;
+  characterPosition?: CharacterReadingPosition;
   bookDoc: BookDoc;
   format: BookFormat;
   viewSettings: ViewSettings;
@@ -933,6 +949,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
     {
       bookKey,
       characterBookVersion = bookKey,
+      characterPosition,
       bookDoc,
       format,
       viewSettings,
@@ -1060,11 +1077,13 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         );
         const { useCharacterLensStore } = await import("@readany/core/stores/character-lens-store");
         const store = useCharacterLensStore.getState();
-        const position = {
-          bookVersion: characterBookVersion,
-          sectionIndex,
-          chapterCompleted: true,
-        } as const;
+        const position: CharacterReadingPosition = characterPosition
+          ? { ...characterPosition, bookVersion: characterBookVersion }
+          : {
+              bookVersion: characterBookVersion,
+              sectionIndex,
+              chapterCompleted: true,
+            };
         const knowledge = store.books[bookKey]?.knowledge;
         if (knowledge?.bookVersion === characterBookVersion) {
           const { getVisibleCharacterLensView } = await import(
@@ -1080,7 +1099,9 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           const annotations = view.mentions
             .filter(
               (mention) =>
-                mention.resolution.status === "confirmed" && mention.resolution.personaId,
+                mention.anchor.sectionIndex === sectionIndex &&
+                mention.resolution.status === "confirmed" &&
+                mention.resolution.personaId,
             )
             .flatMap((mention) => {
               const personaId = mention.resolution.personaId!;
@@ -1106,6 +1127,10 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             () => !doc.defaultView || !doc.body?.isConnected,
           );
         }
+        if (knowledge) {
+          removeCharacterLensAnnotations(doc);
+          return 0;
+        }
         const profiles = store.getVisibleProfiles(bookKey, position);
         if (!profiles.length) {
           removeCharacterLensAnnotations(doc);
@@ -1118,7 +1143,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           () => !doc.defaultView || !doc.body?.isConnected,
         );
       },
-      [bookKey, characterBookVersion],
+      [bookKey, characterBookVersion, characterPosition],
     );
 
     const applyPdfPageThemeFilter = useCallback(
@@ -2473,6 +2498,42 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
       [bookDoc, convertTOC],
     );
 
+    const persistCharacterLensChapterNote = useCallback(
+      async (sectionIndex: number) => {
+        const { useCharacterLensStore } = await import("@readany/core/stores/character-lens-store");
+        const store = useCharacterLensStore.getState();
+        const knowledge = store.books[bookKey]?.knowledge;
+        if (
+          !knowledge ||
+          knowledge.bookVersion !== characterBookVersion ||
+          !store.isSectionScanned(bookKey, sectionIndex)
+        ) {
+          return;
+        }
+        const { buildCharacterLensChapterDigest } = await import(
+          "@readany/core/services/character-lens-knowledge"
+        );
+        const { saveCharacterLensChapterNote } = await import(
+          "@readany/core/services/lens-note-service"
+        );
+        const digest = buildCharacterLensChapterDigest(
+          knowledge,
+          {
+            bookVersion: characterBookVersion,
+            sectionIndex,
+            chapterCompleted: true,
+          },
+          sectionIndex,
+          getChapterTitleForIndex(sectionIndex),
+        );
+        if (!digest.markdown.trim()) return;
+        await saveCharacterLensChapterNote({ bookId: bookKey, digest });
+        const { useAnnotationStore } = await import("@/stores/annotation-store");
+        await useAnnotationStore.getState().loadAnnotations(bookKey);
+      },
+      [bookKey, characterBookVersion, getChapterTitleForIndex],
+    );
+
     const backfillCharacterAppearanceExcerpts = useCallback(
       async (doc: Document, sectionIndex: number) => {
         const { useCharacterLensStore } = await import("@readany/core/stores/character-lens-store");
@@ -2631,12 +2692,6 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           const { analyzeCharacterKnowledgeWithAI } = await import(
             "@readany/core/services/character-lens-knowledge-ai"
           );
-          const { buildCharacterLensChapterDigest } = await import(
-            "@readany/core/services/character-lens-knowledge"
-          );
-          const { saveCharacterLensChapterNote } = await import(
-            "@readany/core/services/lens-note-service"
-          );
 
           const chapterTitle = getChapterTitleForIndex(sectionIndex);
           const knowledge = store.getKnowledge(bookKey, characterBookVersion);
@@ -2655,25 +2710,18 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             progress: 72,
           });
           store.applyAnalysisBatch(bookKey, batch);
-          const digest = buildCharacterLensChapterDigest(
-            store.getKnowledge(bookKey, characterBookVersion),
-            {
-              bookVersion: characterBookVersion,
-              sectionIndex,
-              chapterCompleted: true,
-            },
-            sectionIndex,
-            chapterTitle,
-          );
-          await saveCharacterLensChapterNote({ bookId: bookKey, digest });
-          const { useAnnotationStore } = await import("@/stores/annotation-store");
-          await useAnnotationStore.getState().loadAnnotations(bookKey);
           onCharacterLensStatusRef.current?.({
             phase: "analyzing",
             sectionIndex,
             progress: 90,
           });
           store.markSectionScanned(bookKey, sectionIndex);
+          if (
+            sectionIndex < (characterPosition?.sectionIndex ?? sectionIndex) ||
+            (sectionIndex === characterPosition?.sectionIndex && characterPosition.chapterCompleted)
+          ) {
+            await persistCharacterLensChapterNote(sectionIndex);
+          }
           store.saveAnalysisRun(bookKey, {
             id: analysisRunId,
             bookId: bookKey,
@@ -2729,7 +2777,15 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           characterAnalysisInFlightRef.current.delete(sectionIndex);
         }
       },
-      [backfillCharacterAppearanceExcerpts, bookDoc, bookKey, convertTOC, refreshCharacterLensDoc],
+      [
+        backfillCharacterAppearanceExcerpts,
+        bookDoc,
+        bookKey,
+        characterPosition,
+        convertTOC,
+        persistCharacterLensChapterNote,
+        refreshCharacterLensDoc,
+      ],
     );
 
     const scheduleCharacterLens = useCallback(
@@ -2779,6 +2835,26 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
       },
       [analyzeCharacterLensDoc, bookDoc.sections, bookKey],
     );
+
+    useEffect(() => {
+      if (!viewReady) return;
+      const renderer = viewRef.current?.renderer as { index?: number } | undefined;
+      const contents = (viewRef.current?.renderer?.getContents?.() ?? []) as Array<{
+        doc?: Document;
+        index?: number;
+      }>;
+      const activeIndex = typeof renderer?.index === "number" ? renderer.index : null;
+      const content =
+        (activeIndex !== null ? contents.find((item) => item.index === activeIndex) : undefined) ??
+        contents[0];
+      if (content?.doc) scheduleCharacterLens(content.doc as Document, 0);
+    }, [
+      characterPosition?.chapterCompleted,
+      characterPosition?.sectionIndex,
+      characterPosition?.textOffset,
+      scheduleCharacterLens,
+      viewReady,
+    ]);
 
     useEffect(() => {
       analyzeCurrentCharacterLensRef.current = async (force = false) => {
@@ -2911,15 +2987,25 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           rendererPage != null && rendererPages != null && rendererPages > 0
             ? {
                 ...rawDetail,
+                textOffset: getRelocateTextOffset(rawDetail.range),
                 page: {
                   current: Math.min(Math.max(rendererPage + 1, 1), rendererPages),
                   total: rendererPages,
                 },
               }
-            : rawDetail;
+            : {
+                ...rawDetail,
+                textOffset: getRelocateTextOffset(rawDetail.range),
+              };
         activeFootnoteKeyRef.current = null;
         setFootnotePreview(null);
         onRelocate?.(detail);
+        const relocatedSection = detail.section?.current;
+        if (relocatedSection !== undefined) {
+          if (detail.page && detail.page.total > 0 && detail.page.current >= detail.page.total) {
+            void persistCharacterLensChapterNote(relocatedSection);
+          }
+        }
 
         // Update reading context service
         if (detail.tocItem?.label && detail.fraction !== undefined) {
@@ -3008,7 +3094,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           });
         }
       },
-      [onRelocate, bookKey],
+      [onRelocate, bookKey, persistCharacterLensChapterNote],
     );
     const relocateHandlerRef = useRef(relocateHandlerImpl);
     relocateHandlerRef.current = relocateHandlerImpl;

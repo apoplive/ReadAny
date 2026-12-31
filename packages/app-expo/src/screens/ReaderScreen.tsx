@@ -350,25 +350,29 @@ export function ReaderScreen({ route, navigation }: Props) {
 
   // Chapter translation state
   const [currentSectionIndex, setCurrentSectionIndex] = useState(0);
+  const [currentTextOffset, setCurrentTextOffset] = useState<number | undefined>();
+  const [currentChapterCompleted, setCurrentChapterCompleted] = useState(false);
+  const characterReadingPosition = useMemo(
+    () => ({
+      bookVersion: characterBookVersion,
+      sectionIndex: currentSectionIndex,
+      textOffset: currentTextOffset,
+      chapterCompleted: currentChapterCompleted,
+    }),
+    [characterBookVersion, currentChapterCompleted, currentSectionIndex, currentTextOffset],
+  );
   const characterProfiles = useMemo(() => {
     if (characterKnowledge) {
       const store = useCharacterLensStore.getState();
-      return store.getVisibleProfiles(
-        bookId,
-        {
-          bookVersion: characterBookVersion,
-          sectionIndex: currentSectionIndex,
-          chapterCompleted: true,
-        },
-        (sectionIndex) =>
-          sectionIndex === currentSectionIndex ? currentChapter : `第 ${sectionIndex + 1} 章`,
+      return store.getVisibleProfiles(bookId, characterReadingPosition, (sectionIndex) =>
+        sectionIndex === currentSectionIndex ? currentChapter : `第 ${sectionIndex + 1} 章`,
       );
     }
     return Object.values(characterProfilesRecord ?? {});
   }, [
     characterKnowledge,
     characterProfilesRecord,
-    characterBookVersion,
+    characterReadingPosition,
     currentSectionIndex,
     currentChapter,
     bookId,
@@ -376,46 +380,28 @@ export function ReaderScreen({ route, navigation }: Props) {
   const selectedCharacterSummary = useMemo(() => {
     if (!characterKnowledge) return undefined;
     return (
-      getCharacterLensCardSummary(
-        characterKnowledge,
-        {
-          bookVersion: characterBookVersion,
-          sectionIndex: currentSectionIndex,
-          chapterCompleted: true,
-        },
-        {
-          mentionId: selectedCharacterMentionId ?? undefined,
-          personaId: selectedCharacterPersonaId ?? undefined,
-        },
-      ) ?? undefined
+      getCharacterLensCardSummary(characterKnowledge, characterReadingPosition, {
+        mentionId: selectedCharacterMentionId ?? undefined,
+        personaId: selectedCharacterPersonaId ?? undefined,
+      }) ?? undefined
     );
   }, [
     characterKnowledge,
-    characterBookVersion,
-    currentSectionIndex,
+    characterReadingPosition,
     selectedCharacterMentionId,
     selectedCharacterPersonaId,
   ]);
   const selectedCharacterDetails = useMemo<CharacterLensCardDetails | undefined>(() => {
     if (!characterKnowledge) return undefined;
     return (
-      getCharacterLensCardDetails(
-        characterKnowledge,
-        {
-          bookVersion: characterBookVersion,
-          sectionIndex: currentSectionIndex,
-          chapterCompleted: true,
-        },
-        {
-          mentionId: selectedCharacterMentionId ?? undefined,
-          personaId: selectedCharacterPersonaId ?? undefined,
-        },
-      ) ?? undefined
+      getCharacterLensCardDetails(characterKnowledge, characterReadingPosition, {
+        mentionId: selectedCharacterMentionId ?? undefined,
+        personaId: selectedCharacterPersonaId ?? undefined,
+      }) ?? undefined
     );
   }, [
     characterKnowledge,
-    characterBookVersion,
-    currentSectionIndex,
+    characterReadingPosition,
     selectedCharacterMentionId,
     selectedCharacterPersonaId,
   ]);
@@ -695,6 +681,39 @@ export function ReaderScreen({ route, navigation }: Props) {
     [bookId, currentChapter, loadAnnotations],
   );
 
+  const persistCharacterLensChapterNote = useCallback(
+    async (sectionIndex: number) => {
+      if (!Number.isInteger(sectionIndex) || sectionIndex < 0) return;
+      const store = useCharacterLensStore.getState();
+      const knowledge = store.books[bookId]?.knowledge;
+      if (
+        !knowledge ||
+        knowledge.bookVersion !== characterBookVersion ||
+        !store.isSectionScanned(bookId, sectionIndex)
+      ) {
+        return;
+      }
+      const chapterTitle =
+        sectionIndex === currentSectionIndex && currentChapter
+          ? currentChapter
+          : `第 ${sectionIndex + 1} 章`;
+      const digest = buildCharacterLensChapterDigest(
+        knowledge,
+        {
+          bookVersion: characterBookVersion,
+          sectionIndex,
+          chapterCompleted: true,
+        },
+        sectionIndex,
+        chapterTitle,
+      );
+      if (!digest.markdown.trim()) return;
+      await saveCharacterLensChapterNote({ bookId, digest });
+      await loadAnnotations(bookId);
+    },
+    [bookId, characterBookVersion, currentChapter, currentSectionIndex, loadAnnotations],
+  );
+
   // Reader bridge
   const bridge = useReaderBridge({
     onReady: () => {
@@ -781,10 +800,18 @@ export function ReaderScreen({ route, navigation }: Props) {
       }
       // Track section changes for chapter translation reset
       const newSection = detail.section?.current ?? 0;
+      const chapterReachedEnd = Boolean(
+        detail.page && detail.page.total > 0 && detail.page.current >= detail.page.total,
+      );
+      setCurrentTextOffset(detail.textOffset);
+      setCurrentChapterCompleted(chapterReachedEnd);
       if (newSection !== currentSectionIndex) {
         setCurrentSectionIndex(newSection);
         setTranslationReady(false);
         chapterTranslation.reset();
+      }
+      if (chapterReachedEnd) {
+        void persistCharacterLensChapterNote(newSection);
       }
 
       if (detail.fraction != null) setProgress(detail.fraction);
@@ -1062,18 +1089,15 @@ export function ReaderScreen({ route, navigation }: Props) {
       return;
     }
     const knowledge = useCharacterLensStore.getState().books[bookId]?.knowledge;
+    const hasKnowledge = knowledge?.bookVersion === characterBookVersion;
     const profilesById = new Map(
       characterProfiles.flatMap((profile) =>
         profile.personaId ? [[profile.personaId, profile] as const] : [],
       ),
     );
-    const mentions =
-      knowledge?.bookVersion === characterBookVersion
-        ? getVisibleCharacterLensView(knowledge, {
-            bookVersion: characterBookVersion,
-            sectionIndex: currentSectionIndex,
-            chapterCompleted: true,
-          }).mentions.flatMap((mention) => {
+    const mentions = hasKnowledge
+      ? getVisibleCharacterLensView(knowledge, characterReadingPosition).mentions.flatMap(
+          (mention) => {
             const personaId = mention.resolution.personaId;
             const profile = personaId ? profilesById.get(personaId) : undefined;
             if (mention.resolution.status !== "confirmed" || !personaId || !profile) return [];
@@ -1089,8 +1113,9 @@ export function ReaderScreen({ route, navigation }: Props) {
                 endOffset: mention.anchor.endOffset,
               },
             ];
-          })
-        : [];
+          },
+        )
+      : undefined;
     bridge.setCharacterLensProfiles(
       characterProfiles.map((profile) => ({
         personaId: profile.personaId,
@@ -1109,6 +1134,7 @@ export function ReaderScreen({ route, navigation }: Props) {
     currentPage,
     currentCfi,
     characterBookVersion,
+    characterReadingPosition,
     characterProfiles,
     bridge.removeCharacterLens,
     bridge.setCharacterLensProfiles,
@@ -1200,19 +1226,13 @@ export function ReaderScreen({ route, navigation }: Props) {
               knownKnowledge: knowledge,
             });
             store.applyAnalysisBatch(bookId, batch);
-            const digest = buildCharacterLensChapterDigest(
-              store.getKnowledge(bookId, characterBookVersion),
-              {
-                bookVersion: characterBookVersion,
-                sectionIndex,
-                chapterCompleted: true,
-              },
-              sectionIndex,
-              chapterTitle,
-            );
-            await saveCharacterLensChapterNote({ bookId, digest });
-            await loadAnnotations(bookId);
             store.markSectionScanned(bookId, sectionIndex);
+            if (
+              sectionIndex < currentSectionIndex ||
+              (sectionIndex === currentSectionIndex && currentChapterCompleted)
+            ) {
+              await persistCharacterLensChapterNote(sectionIndex);
+            }
             store.saveAnalysisRun(bookId, {
               id: analysisRunId,
               bookId,
@@ -1254,7 +1274,8 @@ export function ReaderScreen({ route, navigation }: Props) {
       characterBookVersion,
       bridge.getChapterParagraphs,
       bridge.getSectionTexts,
-      loadAnnotations,
+      currentChapterCompleted,
+      persistCharacterLensChapterNote,
     ],
   );
 

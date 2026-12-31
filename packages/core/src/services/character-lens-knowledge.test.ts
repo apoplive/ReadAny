@@ -210,6 +210,44 @@ describe("character lens knowledge model", () => {
     );
   });
 
+  it("filters within the current chapter by the current text offset", () => {
+    const early = anchor(0, 0, 0, 3, "Ann");
+    const reveal = anchor(0, 2, 100, 117, "Ann is the killer");
+    const knowledge = addRecords(createCharacterLensKnowledge(BOOK_ID, BOOK_VERSION), {
+      personas: [persona("persona-a", "Ann", early)],
+      mentions: [mention("mention-a", "Ann", early, "resolution-a")],
+      resolutions: [resolution("resolution-a", "mention-a", "confirmed", early, "persona-a")],
+      claims: [
+        {
+          id: "claim-reveal",
+          subjectPersonaId: "persona-a",
+          kind: "identity",
+          text: "Ann is the killer",
+          sourceType: "narrator",
+          evidence: { quote: "Ann is the killer", anchor: reveal },
+          unlockedAt: { sectionIndex: 0, blockIndex: 2, startOffset: 100 },
+          updatedAt: 1,
+        },
+      ],
+    });
+
+    const beforeReveal = getVisibleCharacterLensView(knowledge, {
+      bookVersion: BOOK_VERSION,
+      sectionIndex: 0,
+      textOffset: 50,
+      chapterCompleted: false,
+    });
+    const afterReveal = getVisibleCharacterLensView(knowledge, {
+      bookVersion: BOOK_VERSION,
+      sectionIndex: 0,
+      textOffset: 110,
+      chapterCompleted: false,
+    });
+
+    expect(beforeReveal.claims).toEqual([]);
+    expect(afterReveal.claims.map((claim) => claim.id)).toEqual(["claim-reveal"]);
+  });
+
   it("keeps two undercover identities separate until the reveal claim is unlocked", () => {
     const identityA = anchor(1, 0, 0, 3, "Ann");
     const identityB = anchor(2, 0, 0, 4, "Lily");
@@ -367,6 +405,50 @@ describe("character lens knowledge model", () => {
     ]);
     expect(replaced.mentions["new-auto"]?.autoRunId).toBe("batch-2");
     expect(replaced.mentions["manual-annotation"]?.origin).toBe("manual");
+  });
+
+  it("keeps a later-chapter resolution when an early mention is rescanned", () => {
+    const early = anchor(0, 0, 0, 3, "Ann");
+    const later = anchor(2, 0, 0, 3, "Ann");
+    const knowledge = addRecords(createCharacterLensKnowledge(BOOK_ID, BOOK_VERSION), {
+      personas: [persona("persona-a", "Ann", early)],
+      mentions: [
+        mention("mention-a", "Ann", early, "resolution-late"),
+        mention("mention-future", "Ann", later, "resolution-future"),
+      ],
+      resolutions: [
+        resolution("resolution-late", "mention-a", "confirmed", later, "persona-a"),
+        resolution("resolution-future", "mention-future", "confirmed", later, "persona-a"),
+      ],
+    });
+    const batch: CharacterAnalysisBatch = {
+      ...emptyBatch("batch-rescan"),
+      mentions: [mention("mention-a", "Ann", early, "resolution-new")],
+      resolutions: [resolution("resolution-new", "mention-a", "unknown", early)],
+    };
+
+    const replaced = replaceCharacterAnalysisRange(knowledge, batch);
+
+    expect(replaced.resolutions["resolution-late"]).toBeDefined();
+    expect(replaced.resolutions["resolution-future"]).toBeDefined();
+    expect(replaced.mentions["mention-a"]?.resolutionId).toBe("resolution-new");
+  });
+
+  it("does not overwrite a persona first appearance from a later chapter", () => {
+    const original = anchor(0, 0, 0, 3, "Ann");
+    const later = anchor(4, 0, 0, 3, "Ann");
+    const knowledge = addRecords(createCharacterLensKnowledge(BOOK_ID, BOOK_VERSION), {
+      personas: [persona("persona-a", "Ann", original)],
+    });
+    const batch: CharacterAnalysisBatch = {
+      ...emptyBatch("batch-later"),
+      range: { sectionIndex: 4 },
+      personas: [persona("persona-a", "Ann", later)],
+    };
+
+    const replaced = replaceCharacterAnalysisRange(knowledge, batch);
+
+    expect(replaced.personas["persona-a"]?.firstEvidence.anchor).toEqual(original);
   });
 
   it("builds chapter notes from that chapter only and links corrections back to old evidence", () => {

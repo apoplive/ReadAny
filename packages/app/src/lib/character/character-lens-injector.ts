@@ -285,6 +285,7 @@ export async function injectCharacterMentionAnnotationsAsync(
       const start = annotation.startOffset - entry.start;
       const end = annotation.endOffset - entry.start;
       if (start < cursor || end > source.length) continue;
+      if (source.slice(start, end) !== annotation.text) continue;
       if (start > cursor) fragment.appendChild(doc.createTextNode(source.slice(cursor, start)));
       const marker = doc.createElement("span");
       marker.className = CLASS_NAME;
