@@ -1,12 +1,20 @@
 const { getAppVariantConfig } = require("./scripts/app-variant");
 
 const variant = getAppVariantConfig();
+const { version: appVersion } = require("./package.json");
+
+function androidVersionCode(version) {
+  const match = String(version).match(/^(\d+)\.(\d+)\.(\d+)/);
+  if (!match) return 1;
+  const [major, minor, patch] = match.slice(1, 4).map(Number);
+  return major * 1_000_000 + minor * 10_000 + patch * 100;
+}
 
 module.exports = {
   expo: {
     name: variant.name,
     slug: "readany",
-    version: "1.3.8-dev2",
+    version: appVersion,
     orientation: "portrait",
     icon: "./assets/icon.png",
     userInterfaceStyle: "automatic",
@@ -30,6 +38,7 @@ module.exports = {
       },
     },
     android: {
+      versionCode: androidVersionCode(appVersion),
       adaptiveIcon: {
         foregroundImage: "./assets/adaptive-icon.png",
         backgroundColor: "#05042B",

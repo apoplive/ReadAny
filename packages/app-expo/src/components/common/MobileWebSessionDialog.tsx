@@ -76,6 +76,11 @@ export function MobileWebSessionDialog() {
           t("library.lightNovel.sessionNoCookies", "尚未检测到登录状态，请先完成登录。"),
         );
       }
+      try {
+        await CookieManager.flush();
+      } catch {
+        // Some platforms keep WebView cookies automatically without an explicit flush API.
+      }
       finishMobileWebSession(requestToFinish, {
         cookie: result.cookie,
         userAgent: MOBILE_WEB_SESSION_USER_AGENT,

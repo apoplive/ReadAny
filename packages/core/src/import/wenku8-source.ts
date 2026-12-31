@@ -14,8 +14,25 @@ import { type DownloadedBook, OpdsError } from "./opds-client";
 
 export const WENKU8_SOURCE_URL = "wenku8://catalog";
 
-const WENKU8_HOSTS = ["https://www.wenku8.net", "https://www.wenku8.cc", "https://www.wenku8.com"];
+const WENKU8_HOSTS = ["https://www.wenku8.cc", "https://www.wenku8.net", "https://www.wenku8.com"];
 const MAX_EPUB_BYTES = 300 * 1024 * 1024;
+const WENKU8_SEARCH_INTERVAL_MS = 5_000;
+const WENKU8_NAVIGATION = [
+  { title: "轻小说列表", href: "wenku8://list/catalog" },
+  { title: "最新小说", href: "wenku8://list/postdate" },
+  { title: "今日更新", href: "wenku8://list/lastupdate" },
+  { title: "热门轻小说", href: "wenku8://list/allvisit" },
+  { title: "动画化作品", href: "wenku8://list/anime" },
+  { title: "完结全本", href: "wenku8://list/completed" },
+] as const;
+const WENKU8_LIST_PATHS: Record<string, string> = {
+  catalog: "/modules/article/articlelist.php?page=1",
+  completed: "/modules/article/articlelist.php?fullflag=1&page=1",
+  postdate: "/modules/article/toplist.php?sort=postdate&page=1",
+  lastupdate: "/modules/article/toplist.php?sort=lastupdate&page=1",
+  allvisit: "/modules/article/toplist.php?sort=allvisit&page=1",
+  anime: "/modules/article/toplist.php?sort=anime&page=1",
+};
 const WENKU8_BROWSER_HEADERS = {
   Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
   "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.6",
@@ -42,6 +59,30 @@ async function defaultSessionProvider(
   return platform.establishWebSession(url, options);
 }
 
+let sharedDefaultSession: BrowserSession | undefined;
+let sharedDefaultSessionPromise: Promise<BrowserSession> | undefined;
+
+function sharedDefaultSessionProvider(
+  url: string,
+  options?: { forceRefresh?: boolean },
+): Promise<BrowserSession> {
+  if (!options?.forceRefresh && sharedDefaultSession) {
+    return Promise.resolve(sharedDefaultSession);
+  }
+  if (!sharedDefaultSessionPromise) {
+    const promise = defaultSessionProvider(url, options)
+      .then((session) => {
+        sharedDefaultSession = session;
+        return session;
+      })
+      .finally(() => {
+        if (sharedDefaultSessionPromise === promise) sharedDefaultSessionPromise = undefined;
+      });
+    sharedDefaultSessionPromise = promise;
+  }
+  return sharedDefaultSessionPromise;
+}
+
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, "&amp;")
@@ -58,6 +99,22 @@ function encodeGbkQuery(value: string): string {
   return Array.from(str2gbk(value), (byte) => `%${byte.toString(16).padStart(2, "0")}`).join("");
 }
 
+function waitFor(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  if (signal?.aborted) return Promise.reject(new Error("Request aborted"));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error("Request aborted"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 function isCloudflareChallenge(response: Response, html: string): boolean {
   if (response.headers.get("cf-mitigated")?.toLowerCase() === "challenge") return true;
   const head = html.slice(0, 32_768);
@@ -69,13 +126,17 @@ function isCloudflareChallenge(response: Response, html: string): boolean {
 }
 
 function isWenku8LoginPage(responseUrl: string, html: string): boolean {
-  if (/\/login\.php(?:$|[?#])/i.test(responseUrl)) return true;
-  const head = html.slice(0, 32_768);
-  return (
-    /<form\b[^>]*action=["'][^"']*login\.php/i.test(head) ||
-    (/<input\b[^>]*name=["']username["']/i.test(head) &&
-      /<input\b[^>]*type=["']password["']/i.test(head))
-  );
+  try {
+    if (new URL(responseUrl).pathname.toLowerCase().endsWith("/login.php")) return true;
+  } catch {
+    if (/\/login\.php(?:$|[?#])/i.test(responseUrl)) return true;
+  }
+  const $ = load(html);
+  const title = $("title").first().text().trim();
+  if (/(?:用户|会员|帐号|账号)?登录\s*[-_|｜]?\s*(?:轻小说文库|Wenku8)/i.test(title)) return true;
+  if ($("#content").length > 0 || $('a[href*="/book/"], a[href*="/novel/"]').length > 0)
+    return false;
+  return $('form[action*="login.php"] input[type="password"]').length > 0;
 }
 
 function bookIdFromHref(href: string | undefined): string | undefined {
@@ -108,26 +169,47 @@ function parseBookCards(html: string, pageUrlValue: URL): BookSourcePage {
   const $ = load(html);
   const books: BookSourceBook[] = [];
   const seen = new Set<string>();
-  const cards = $("#content table tr > td > div").toArray();
+  const cards = $(
+    "#content > table > tbody > tr > td > div, #content table.grid > tbody > tr > td > div",
+  ).toArray();
 
   for (const node of cards) {
     const card = $(node);
-    const link = card.find('a[href*="/book/"]').first();
-    const id = bookIdFromHref(link.attr("href"));
+    const titleLink = card.find("div > div:nth-child(2) > b > a").first();
+    const anyBookLink = card
+      .find('a[href*="/book/"], a[href*="/novel/"]')
+      .toArray()
+      .find((candidate) => bookIdFromHref($(candidate).attr("href")));
+    const link = titleLink.length ? titleLink : anyBookLink ? $(anyBookLink) : undefined;
+    const id = bookIdFromHref(link?.attr("href"));
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    const title =
-      link.text().trim() ||
-      (link.attr("title") || "").replace(/\s*[（(][^（()）]*[)）]\s*$/, "").trim();
+    const title = (link?.text().trim() || link?.attr("title") || "")
+      .replace(/\s*[（(][^（()）]*[)）]\s*$/, "")
+      .trim();
     if (!title) continue;
     const authorLine = card.find("div > div:nth-child(2) > p:nth-child(2)").first().text().trim();
-    const author = authorLine.match(/(?:小说作者|作者)\s*[:：]\s*([^/]+)/)?.[1]?.trim() || "";
-    const summary = card
-      .find("div > div:nth-child(2) > p:nth-child(5)")
-      .first()
-      .text()
-      .replace(/^\s*简介\s*[:：]\s*/, "")
-      .trim();
+    const author =
+      authorLine.match(/(?:小说作者|作者)\s*[:：]\s*([^/]+)/)?.[1]?.trim() ||
+      authorLine
+        .split("/")[0]
+        ?.replace(/^\s*(?:小说作者|作者)\s*[:：]\s*/, "")
+        .trim() ||
+      "";
+    const summary =
+      card
+        .find("div > div:nth-child(2) > p:nth-child(5)")
+        .first()
+        .text()
+        .replace(/^\s*简介\s*[:：]\s*/, "")
+        .trim() ||
+      card
+        .find("p")
+        .toArray()
+        .map((paragraph) => $(paragraph).text().trim())
+        .find((text) => /^简介\s*[:：]/.test(text))
+        ?.replace(/^\s*简介\s*[:：]\s*/, "") ||
+      "";
     books.push({
       id,
       title,
@@ -176,7 +258,7 @@ function parseBookCards(html: string, pageUrlValue: URL): BookSourcePage {
 
   return {
     title: "轻小说文库",
-    navigation: [],
+    navigation: [...WENKU8_NAVIGATION],
     books,
     next: nextPageFromHtml(html, pageUrlValue),
   };
@@ -212,10 +294,12 @@ export class Wenku8Client {
   readonly base: URL;
   private webSession?: BrowserSession;
   private webSessionPromise?: Promise<BrowserSession>;
+  private lastSearchAt = 0;
+  private searchQueue: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly fetcher: Fetcher = (url, options) => getPlatformService().fetch(url, options),
-    private readonly sessionProvider: SessionProvider = defaultSessionProvider,
+    private readonly sessionProvider: SessionProvider = sharedDefaultSessionProvider,
   ) {
     this.base = new URL(WENKU8_HOSTS[0]);
   }
@@ -335,23 +419,49 @@ export class Wenku8Client {
   }
 
   async page(href: string, signal?: AbortSignal): Promise<BookSourcePage> {
-    const target =
-      href === WENKU8_SOURCE_URL || href.startsWith("wenku8://")
-        ? new URL("/modules/article/articlelist.php?page=1", this.base).href
+    const listRoute = href.match(/^wenku8:\/\/list\/([a-z]+)$/i)?.[1]?.toLowerCase();
+    const target = listRoute
+      ? new URL(WENKU8_LIST_PATHS[listRoute] ?? WENKU8_LIST_PATHS.catalog, this.base).href
+      : href === WENKU8_SOURCE_URL || href.startsWith("wenku8://")
+        ? new URL(WENKU8_LIST_PATHS.catalog, this.base).href
         : href;
     const { html, url } = await this.requestHtml(target, signal);
     return parseBookCards(html, url);
   }
 
+  private async withSearchLock<T>(work: () => Promise<T>): Promise<T> {
+    const previous = this.searchQueue;
+    let release: () => void = () => {};
+    this.searchQueue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      return await work();
+    } finally {
+      release();
+    }
+  }
+
   async search(query: string, signal?: AbortSignal): Promise<BookSourcePage> {
     const normalized = query.trim();
     if (!normalized) return this.page(WENKU8_SOURCE_URL, signal);
-    const target = new URL(
-      `/modules/article/search.php?searchtype=articlename&searchkey=${encodeGbkQuery(normalized)}&page=1`,
-      this.base,
-    ).href;
-    const { html, url } = await this.requestHtml(target, signal);
-    return parseBookCards(html, url);
+    return this.withSearchLock(async () => {
+      const waitMs = Math.max(0, this.lastSearchAt + WENKU8_SEARCH_INTERVAL_MS - Date.now());
+      await waitFor(waitMs, signal);
+      this.lastSearchAt = Date.now();
+      const target = new URL(
+        `/modules/article/search.php?searchtype=articlename&searchkey=${encodeGbkQuery(normalized)}&page=1`,
+        this.base,
+      ).href;
+      let result = await this.requestHtml(target, signal);
+      if (result.html.includes("两次搜索的间隔时间不得少于 5 秒")) {
+        await waitFor(WENKU8_SEARCH_INTERVAL_MS, signal);
+        this.lastSearchAt = Date.now();
+        result = await this.requestHtml(target, signal);
+      }
+      return parseBookCards(result.html, result.url);
+    });
   }
 
   async download(

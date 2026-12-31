@@ -86,7 +86,7 @@ describe("Wenku8Client", () => {
       .fn()
       .mockResolvedValueOnce(
         new Response(
-          '<html><body><form action="/login.php"><input name="username"/></form></body></html>',
+          '<html><body><form action="/login.php"><input name="username"/><input type="password"/></form></body></html>',
           { status: 200 },
         ),
       )
@@ -107,13 +107,18 @@ describe("Wenku8Client", () => {
   });
 
   it("accepts a logged-in catalog page that contains the sidebar login heading", async () => {
-    const html = listHtml.replace("<body>", '<body><div class="blocktitle">用户登录</div>');
+    const html = listHtml.replace(
+      "<body>",
+      '<body><div class="blocktitle">用户登录</div><form action="/login.php"><input name="username"/><input type="password"/></form>',
+    );
     const fetcher = vi.fn(async () => gbkResponse(html));
-    const client = new Wenku8Client(fetcher);
+    const sessionProvider = vi.fn();
+    const client = new Wenku8Client(fetcher, sessionProvider);
 
     const page = await client.page(WENKU8_SOURCE_URL);
 
     expect(page.books[0]?.title).toBe("测试轻小说");
+    expect(sessionProvider).not.toHaveBeenCalled();
     expect(fetcher).toHaveBeenCalledOnce();
   });
 
@@ -124,7 +129,7 @@ describe("Wenku8Client", () => {
     const page = await client.page(WENKU8_SOURCE_URL);
 
     expect(fetcher).toHaveBeenCalledWith(
-      "https://www.wenku8.net/modules/article/articlelist.php?page=1",
+      "https://www.wenku8.cc/modules/article/articlelist.php?page=1",
       expect.objectContaining({ timeoutMs: 30_000 }),
     );
     expect(page.books[0]).toMatchObject({
@@ -134,6 +139,29 @@ describe("Wenku8Client", () => {
       summary: "一段测试简介。",
     });
     expect(page.next).toContain("page=2");
+    expect(page.navigation.map((item) => item.title)).toEqual([
+      "轻小说列表",
+      "最新小说",
+      "今日更新",
+      "热门轻小说",
+      "动画化作品",
+      "完结全本",
+    ]);
+  });
+
+  it("opens the latest-book and ranked navigation entries", async () => {
+    const fetcher = vi.fn(async (_url: string) => gbkResponse(listHtml));
+    const client = new Wenku8Client(fetcher);
+
+    await client.page("wenku8://list/postdate");
+    await client.page("wenku8://list/allvisit");
+
+    expect(fetcher.mock.calls[0]?.[0]).toBe(
+      "https://www.wenku8.cc/modules/article/toplist.php?sort=postdate&page=1",
+    );
+    expect(fetcher.mock.calls[1]?.[0]).toBe(
+      "https://www.wenku8.cc/modules/article/toplist.php?sort=allvisit&page=1",
+    );
   });
 
   it("uses GBK encoding for Chinese search terms", async () => {
@@ -146,6 +174,28 @@ describe("Wenku8Client", () => {
       expect.stringContaining(`searchkey=${encodeGbk("敌人")}`),
       expect.objectContaining({ timeoutMs: 30_000 }),
     );
+  });
+
+  it("serializes searches with the site's five-second rate limit", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetcher = vi.fn(async () => gbkResponse(listHtml));
+      const client = new Wenku8Client(fetcher);
+
+      const first = client.search("第一本");
+      await vi.advanceTimersByTimeAsync(0);
+      await first;
+
+      const second = client.search("第二本");
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await second;
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("downloads the chapter list as an EPUB", async () => {
