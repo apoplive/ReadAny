@@ -2843,6 +2843,10 @@ html, body {
           tapState = null;
           return;
         }
+        if (e.target && e.target.closest && e.target.closest('.readany-character-lens, .readany-word-lens')) {
+          tapState = null;
+          return;
+        }
         if (doc.__readany_selection_interaction) {
           tapState = null;
           return;
@@ -2890,6 +2894,10 @@ html, body {
       }, { passive: true });
 
       doc.addEventListener('touchend', (e) => {
+        if (e.target && e.target.closest && e.target.closest('.readany-character-lens, .readany-word-lens')) {
+          tapState = null;
+          return;
+        }
         if (doc.__readany_selection_tap_guard_until > Date.now() && !doc.__readany_selection_tap_guard_consumed) {
           doc.__readany_selection_tap_guard_consumed = true;
           tapState = null;
