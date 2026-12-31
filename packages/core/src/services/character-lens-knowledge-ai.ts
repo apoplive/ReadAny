@@ -34,6 +34,7 @@ export interface AnalyzeCharacterKnowledgeInput {
   configVersion?: string;
   knownKnowledge?: CharacterLensKnowledge;
   now?: number;
+  onChunkProgress?: (completedChunks: number, totalChunks: number) => void;
 }
 
 interface TextBlockRange {
@@ -41,6 +42,16 @@ interface TextBlockRange {
   startOffset: number;
   endOffset: number;
 }
+
+interface TextSearchScope {
+  startOffset: number;
+  endOffset: number;
+}
+
+const MAX_KNOWN_PERSONAS = 60;
+const MAX_KNOWN_PERSONA_CHARS = 8_000;
+const MAX_KNOWN_CLAIMS = 100;
+const MAX_KNOWN_CLAIM_CHARS = 18_000;
 
 function buildTextBlocks(text: string): TextBlockRange[] {
   const blocks: TextBlockRange[] = [];
@@ -58,6 +69,125 @@ function buildTextBlocks(text: string): TextBlockRange[] {
     blocks.push({ blockIndex: blocks.length, startOffset: start, endOffset: text.length });
   }
   return blocks.length ? blocks : [{ blockIndex: 0, startOffset: 0, endOffset: text.length }];
+}
+
+export function splitCharacterKnowledgeChunks(
+  text: string,
+  limit = 16_000,
+): Array<{ text: string; startOffset: number; endOffset: number }> {
+  const chunkLimit = Math.max(1_000, Math.floor(limit));
+  if (text.length <= chunkLimit) {
+    return [{ text, startOffset: 0, endOffset: text.length }];
+  }
+
+  const chunks: Array<{ text: string; startOffset: number; endOffset: number }> = [];
+  let startOffset = 0;
+  while (startOffset < text.length) {
+    let endOffset = Math.min(text.length, startOffset + chunkLimit);
+    if (endOffset < text.length) {
+      const minimumBoundary = startOffset + Math.floor(chunkLimit * 0.6);
+      const candidates = [
+        text.lastIndexOf("\n\n", endOffset),
+        text.lastIndexOf("\n", endOffset),
+        text.lastIndexOf("。", endOffset),
+        text.lastIndexOf("！", endOffset),
+        text.lastIndexOf("？", endOffset),
+        text.lastIndexOf(". ", endOffset),
+      ].filter((candidate) => candidate >= minimumBoundary);
+      if (candidates.length) {
+        endOffset = Math.max(...candidates) + 1;
+      }
+    }
+    if (endOffset <= startOffset) endOffset = Math.min(text.length, startOffset + chunkLimit);
+    chunks.push({
+      text: text.slice(startOffset, endOffset),
+      startOffset,
+      endOffset,
+    });
+    startOffset = endOffset;
+  }
+  return chunks;
+}
+
+function clipContextText(value: string, limit: number): string {
+  const trimmed = value.trim();
+  return trimmed.length > limit ? `${trimmed.slice(0, limit)}…` : trimmed;
+}
+
+function selectPromptPersonas(
+  personas: CharacterPersona[],
+  chapterText: string,
+): CharacterPersona[] {
+  const normalizedText = chapterText.toLocaleLowerCase();
+  const matchesCurrentText = (persona: CharacterPersona) =>
+    persona.displayName.trim().length > 0 &&
+    normalizedText.includes(persona.displayName.trim().toLocaleLowerCase());
+  const ordered = [
+    ...personas.filter(matchesCurrentText),
+    ...personas
+      .filter((persona) => !matchesCurrentText(persona))
+      .sort(
+        (left, right) =>
+          right.firstEvidence.anchor.sectionIndex - left.firstEvidence.anchor.sectionIndex,
+      ),
+  ];
+  const selected: CharacterPersona[] = [];
+  let totalChars = 0;
+  for (const persona of ordered) {
+    if (selected.length >= MAX_KNOWN_PERSONAS) break;
+    const promptSize = persona.id.length + persona.displayName.length + 24;
+    if (selected.length > 0 && totalChars + promptSize > MAX_KNOWN_PERSONA_CHARS) break;
+    selected.push({
+      ...persona,
+      displayName: clipContextText(persona.displayName, 80),
+    });
+    totalChars += promptSize;
+  }
+  return selected;
+}
+
+function selectPromptClaims(
+  claims: CharacterClaim[],
+  chapterText: string,
+  selectedPersonas: CharacterPersona[],
+): CharacterClaim[] {
+  const normalizedText = chapterText.toLocaleLowerCase();
+  const personaNames = new Map(
+    selectedPersonas.map((persona) => [persona.id, persona.displayName.toLocaleLowerCase()]),
+  );
+  const selectedIds = new Set(personaNames.keys());
+  const scoreClaim = (claim: CharacterClaim) => {
+    const relatedIds = [
+      claim.subjectPersonaId,
+      claim.objectPersonaId,
+      claim.sourcePersonaId,
+    ].filter((id): id is string => Boolean(id && selectedIds.has(id)));
+    const textMatchesCurrentScene =
+      normalizedText.includes(claim.text.toLocaleLowerCase().slice(0, 80)) ||
+      relatedIds.some((id) => {
+        const name = personaNames.get(id);
+        return Boolean(name && normalizedText.includes(name));
+      });
+    return (textMatchesCurrentScene ? 1_000_000 : 0) + claim.unlockedAt.sectionIndex;
+  };
+  const ordered = [...claims].sort((left, right) => scoreClaim(right) - scoreClaim(left));
+  const selected: CharacterClaim[] = [];
+  let totalChars = 0;
+  for (const claim of ordered) {
+    if (selected.length >= MAX_KNOWN_CLAIMS) break;
+    const text = clipContextText(claim.text, 360);
+    const promptSize =
+      claim.id.length +
+      text.length +
+      (claim.subjectPersonaId?.length ?? 0) +
+      (claim.objectPersonaId?.length ?? 0) +
+      (claim.sourcePersonaId?.length ?? 0) +
+      96;
+    if (selected.length > 0 && totalChars + promptSize > MAX_KNOWN_CLAIM_CHARS) break;
+    selected.push({ ...claim, text });
+    totalChars += promptSize;
+  }
+  return selected;
 }
 
 function findOccurrence(text: string, quote: string, occurrence = 0): number {
@@ -79,11 +209,15 @@ function resolveQuoteAnchor(
   occurrence: number,
   bookVersion: string,
   sectionIndex: number,
+  scope?: TextSearchScope,
 ): CharacterAnchor | null {
   const trimmed = quote.trim();
   if (!trimmed) return null;
-  const start = findOccurrence(text, trimmed, occurrence);
-  if (start < 0) return null;
+  const scopeStart = scope?.startOffset ?? 0;
+  const scopeEnd = scope?.endOffset ?? text.length;
+  const localStart = findOccurrence(text.slice(scopeStart, scopeEnd), trimmed, occurrence);
+  if (localStart < 0) return null;
+  const start = scopeStart + localStart;
   const end = start + trimmed.length;
   const block =
     blocks.find((item) => start >= item.startOffset && start < item.endOffset) ?? blocks[0];
@@ -185,6 +319,7 @@ function normalizeBatch(
   blocks: TextBlockRange[],
   now: number,
   knownPersonas: CharacterPersona[],
+  quoteScope?: TextSearchScope,
 ): CharacterAnalysisBatch {
   const batchId = `character-analysis-${createCharacterEntityId(
     "claim",
@@ -208,6 +343,7 @@ function normalizeBatch(
         numberValue(mention.occurrence),
         input.bookVersion,
         input.sectionIndex,
+        quoteScope,
       );
       if (anchor) return anchor;
     }
@@ -235,6 +371,7 @@ function normalizeBatch(
         numberValue(rawPersona.firstOccurrence ?? evidenceRecord.occurrence),
         input.bookVersion,
         input.sectionIndex,
+        quoteScope,
       ) ?? firstMentionAnchor(displayName);
     if (!anchor) continue;
     const id = createCharacterEntityId(
@@ -271,6 +408,7 @@ function normalizeBatch(
       numberValue(rawMention.occurrence),
       input.bookVersion,
       input.sectionIndex,
+      quoteScope,
     );
     if (!anchor) continue;
     const rawId = stringValue(rawMention.id);
@@ -315,6 +453,7 @@ function normalizeBatch(
           numberValue(rawResolution.unlockOccurrence),
           input.bookVersion,
           input.sectionIndex,
+          quoteScope,
         )
       : null;
     const personaId = resolvePersonaId(stringValue(rawResolution.personaId));
@@ -355,6 +494,7 @@ function normalizeBatch(
       numberValue(rawClaim.occurrence ?? evidenceRecord.occurrence),
       input.bookVersion,
       input.sectionIndex,
+      quoteScope,
     );
     if (!anchor) continue;
     const unlockQuote = stringValue(rawClaim.unlockQuote);
@@ -366,6 +506,7 @@ function normalizeBatch(
           numberValue(rawClaim.unlockOccurrence),
           input.bookVersion,
           input.sectionIndex,
+          quoteScope,
         )
       : null;
     const text = stringValue(rawClaim.text ?? rawClaim.quote);
@@ -408,6 +549,7 @@ function normalizeBatch(
       numberValue(rawScene.occurrence),
       input.bookVersion,
       input.sectionIndex,
+      quoteScope,
     );
     if (!anchor) continue;
     const rawId = stringValue(rawScene.id);
@@ -444,6 +586,7 @@ function normalizeBatch(
         numberValue(rawEvent.occurrence),
         input.bookVersion,
         input.sectionIndex,
+        quoteScope,
       );
       const description = stringValue(rawEvent.description);
       if (!anchor || !description) return [];
@@ -492,6 +635,8 @@ export async function analyzeCharacterKnowledgeWithAI(
   input: AnalyzeCharacterKnowledgeInput,
 ): Promise<CharacterAnalysisBatch> {
   const now = input.now ?? Date.now();
+  const blocks = buildTextBlocks(input.chapterText);
+  const chunks = splitCharacterKnowledgeChunks(input.chapterText);
   const knownKnowledge = input.knownKnowledge;
   const visibleContext = knownKnowledge
     ? getVisibleCharacterLensView(knownKnowledge, {
@@ -500,12 +645,17 @@ export async function analyzeCharacterKnowledgeWithAI(
         blockIndex: Number.MAX_SAFE_INTEGER,
       })
     : null;
-  const knownPersonas = visibleContext?.personas ?? [];
-  const knownClaims = visibleContext?.claims ?? [];
+  const activeKnownPersonas: CharacterPersona[] = (visibleContext?.personas ?? []).filter(
+    (persona) => persona.firstEvidence.anchor.sectionIndex < input.sectionIndex,
+  );
+  const activeKnownClaims: CharacterClaim[] = (visibleContext?.claims ?? []).filter(
+    (claim) => claim.unlockedAt.sectionIndex < input.sectionIndex,
+  );
   const model = await createChatModel(input.aiConfig, {
     temperature: 0.1,
-    maxTokens: 6144,
+    maxTokens: 12_288,
     streaming: false,
+    reasoningEffort: "low",
   });
   const systemPrompt = [
     "You build a spoiler-safe character knowledge graph for one chapter of a book.",
@@ -513,7 +663,9 @@ export async function analyzeCharacterKnowledgeWithAI(
     "Names are not stable IDs. When the same literal name refers to two people, create two personas and resolve each mention separately.",
     "Do not merge hidden identities before the reveal. Record a later identity reveal as an identity claim with an explicit unlockQuote.",
     "Every mention is a separate occurrence. Set occurrence=0 for the first occurrence, 1 for the second, and so on.",
-    "All quotes must be exact substrings from this chapter. Omit anything you cannot quote.",
+    "The chapter may be split into chunks. Analyze only chapterText in the current payload.",
+    "All quotes must be exact substrings from chapterText in the current payload. Omit anything you cannot quote.",
+    "Reuse an id from knownPersonas when referring to an already-known character; create a new persona only when needed.",
     "Separate narrator facts, character testimony, documents, and opinions. Conflicting claims must both be kept.",
     "Return only compact JSON with keys: scenes, personas, mentions, resolutions, claims, events.",
     "persona: {id?, displayName, firstQuote, firstOccurrence?}",
@@ -524,49 +676,122 @@ export async function analyzeCharacterKnowledgeWithAI(
     "event: {id?, quote, occurrence?, description, sceneIds?, participantPersonaIds?, storyTime?}",
     "storyTime may use {label, order, relativeToEventId, relation: before|after|during, uncertain}; leave unknown scheduling out.",
   ].join("\n");
-  const payload = {
+  const aggregate: CharacterAnalysisBatch = {
+    id: `character-analysis-${input.bookVersion}-${input.sectionIndex}-${now}`,
     bookId: input.bookId,
     bookVersion: input.bookVersion,
-    chapterIndex: input.sectionIndex,
-    chapterTitle: input.chapterTitle,
-    chapterText: input.chapterText,
-    knownPersonas: knownPersonas.map((persona) => ({
-      id: persona.id,
-      displayName: persona.displayName,
-    })),
-    knownClaims: knownClaims.map((claim) => ({
-      id: claim.id,
-      subjectPersonaId: claim.subjectPersonaId,
-      objectPersonaId: claim.objectPersonaId,
-      kind: claim.kind,
-      text: claim.text,
-      sourceType: claim.sourceType,
-    })),
+    range: { sectionIndex: input.sectionIndex },
+    configVersion: input.configVersion ?? "character-lens-v2",
+    personas: [],
+    mentions: [],
+    resolutions: [],
+    claims: [],
+    scenes: [],
+    events: [],
+    createdAt: now,
   };
-  const response = await model.invoke([
-    new SystemMessage(systemPrompt),
-    new HumanMessage(JSON.stringify(payload)),
-  ]);
-  const responseRecord = response as unknown as {
-    content?: unknown;
-    text?: unknown;
-    additional_kwargs?: { reasoning_content?: unknown };
-    kwargs?: { content?: unknown };
-  };
-  const responseContent = [
-    responseText(responseRecord.content),
-    responseText(responseRecord.text),
-    responseText(responseRecord.additional_kwargs?.reasoning_content),
-    responseText(responseRecord.kwargs?.content),
-  ].find(Boolean);
-  if (!responseContent) {
-    throw new Error("AI 未返回人物透镜结构化结果");
+
+  for (const [chunkIndex, chunk] of chunks.entries()) {
+    const promptPersonas = selectPromptPersonas(activeKnownPersonas, chunk.text);
+    const promptClaims = selectPromptClaims(activeKnownClaims, chunk.text, promptPersonas);
+    const payload = {
+      bookId: input.bookId,
+      bookVersion: input.bookVersion,
+      chapterIndex: input.sectionIndex,
+      chapterTitle: input.chapterTitle,
+      chunkIndex,
+      chunkCount: chunks.length,
+      chapterText: chunk.text,
+      knownPersonas: promptPersonas.map((persona) => ({
+        id: persona.id,
+        displayName: persona.displayName,
+      })),
+      knownClaims: promptClaims.map((claim) => ({
+        id: claim.id,
+        subjectPersonaId: claim.subjectPersonaId,
+        objectPersonaId: claim.objectPersonaId,
+        kind: claim.kind,
+        text: claim.text,
+        sourceType: claim.sourceType,
+      })),
+    };
+    const response = await model.invoke([
+      new SystemMessage(systemPrompt),
+      new HumanMessage(JSON.stringify(payload)),
+    ]);
+    const responseRecord = response as unknown as {
+      content?: unknown;
+      text?: unknown;
+      additional_kwargs?: { reasoning_content?: unknown };
+      kwargs?: { content?: unknown };
+    };
+    const responseContent = [
+      responseText(responseRecord.content),
+      responseText(responseRecord.text),
+      responseText(responseRecord.additional_kwargs?.reasoning_content),
+      responseText(responseRecord.kwargs?.content),
+    ].find(Boolean);
+    if (!responseContent) {
+      throw new Error(
+        `AI 未返回人物透镜结构化结果（第 ${chunkIndex + 1}/${chunks.length} 段，模型可能耗尽输出上限）`,
+      );
+    }
+    const raw = recordValue(extractJson(responseContent));
+    const batch = normalizeBatch(raw, input, blocks, now, activeKnownPersonas, {
+      startOffset: chunk.startOffset,
+      endOffset: chunk.endOffset,
+    });
+
+    const existingPersonaIds = new Set(aggregate.personas.map((persona) => persona.id));
+    for (const persona of batch.personas) {
+      if (!existingPersonaIds.has(persona.id)) {
+        aggregate.personas.push(persona);
+        existingPersonaIds.add(persona.id);
+        activeKnownPersonas.push(persona);
+      }
+    }
+    const existingMentionIds = new Set(aggregate.mentions.map((mention) => mention.id));
+    for (const mention of batch.mentions) {
+      if (!existingMentionIds.has(mention.id)) {
+        aggregate.mentions.push(mention);
+        existingMentionIds.add(mention.id);
+      }
+    }
+    const existingResolutionIds = new Set(aggregate.resolutions.map((resolution) => resolution.id));
+    for (const resolution of batch.resolutions) {
+      if (!existingResolutionIds.has(resolution.id)) {
+        aggregate.resolutions.push(resolution);
+        existingResolutionIds.add(resolution.id);
+      }
+    }
+    const existingClaimIds = new Set(aggregate.claims.map((claim) => claim.id));
+    for (const claim of batch.claims) {
+      if (!existingClaimIds.has(claim.id)) {
+        aggregate.claims.push(claim);
+        existingClaimIds.add(claim.id);
+        activeKnownClaims.push(claim);
+      }
+    }
+    const existingSceneIds = new Set(aggregate.scenes.map((scene) => scene.id));
+    for (const scene of batch.scenes) {
+      if (!existingSceneIds.has(scene.id)) {
+        aggregate.scenes.push(scene);
+        existingSceneIds.add(scene.id);
+      }
+    }
+    const existingEventIds = new Set(aggregate.events.map((event) => event.id));
+    for (const event of batch.events) {
+      if (!existingEventIds.has(event.id)) {
+        aggregate.events.push(event);
+        existingEventIds.add(event.id);
+      }
+    }
+    input.onChunkProgress?.(chunkIndex + 1, chunks.length);
   }
-  const raw = recordValue(extractJson(responseContent));
-  const batch = normalizeBatch(raw, input, buildTextBlocks(input.chapterText), now, knownPersonas);
+
   const knownIds = new Set(Object.keys(knownKnowledge?.personas ?? {}));
   return validateCharacterAnalysisBatch(
-    batch,
+    aggregate,
     [{ sectionIndex: input.sectionIndex, text: input.chapterText }],
     Array.from(knownIds),
   ).batch;

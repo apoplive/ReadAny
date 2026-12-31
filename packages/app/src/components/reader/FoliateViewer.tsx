@@ -803,6 +803,58 @@ function getRelocateTextOffset(range: Range | undefined): number | undefined {
   }
 }
 
+function getActiveRendererSectionIndex(
+  renderer: { index?: number; primaryIndex?: number } | undefined,
+  fallbackIndex?: number,
+): number | null {
+  if (typeof renderer?.primaryIndex === "number") return renderer.primaryIndex;
+  if (typeof renderer?.index === "number") return renderer.index;
+  return typeof fallbackIndex === "number" ? fallbackIndex : null;
+}
+
+function getCharacterLensChapterText(doc: Document, readingOffset?: number): string {
+  const body = doc.body;
+  const fullText = body?.textContent || "";
+  if (
+    !body ||
+    typeof readingOffset !== "number" ||
+    !Number.isFinite(readingOffset) ||
+    readingOffset <= 0
+  ) {
+    return fullText;
+  }
+
+  const headings = Array.from(body.querySelectorAll("h1, h2, h3, h4, h5, h6")).filter(
+    (heading) => Boolean(heading.textContent?.trim()),
+  );
+  if (headings.length < 2) return fullText;
+
+  const headingOffsets = headings
+    .map((heading) => {
+      try {
+        const range = doc.createRange();
+        range.selectNodeContents(body);
+        range.setEndBefore(heading);
+        return range.toString().length;
+      } catch {
+        return null;
+      }
+    })
+    .filter((offset): offset is number => offset !== null)
+    .sort((left, right) => left - right);
+  if (headingOffsets.length < 2) return fullText;
+
+  let currentHeadingIndex = -1;
+  for (let index = 0; index < headingOffsets.length; index++) {
+    if (headingOffsets[index] <= readingOffset) currentHeadingIndex = index;
+    else break;
+  }
+  if (currentHeadingIndex < 0) return fullText;
+  const startOffset = headingOffsets[currentHeadingIndex];
+  const endOffset = headingOffsets[currentHeadingIndex + 1] ?? fullText.length;
+  return fullText.slice(startOffset, endOffset).trim() || fullText;
+}
+
 /** Section load event detail */
 export interface SectionLoadDetail {
   doc?: Document;
@@ -986,6 +1038,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
     const onCharacterLensStatusRef = useRef(onCharacterLensStatus);
     onCharacterLensStatusRef.current = onCharacterLensStatus;
     const characterAnalysisInFlightRef = useRef(new Set<number>());
+    const characterBackfillAttemptsRef = useRef(new Set<string>());
     const analyzeCurrentCharacterLensRef = useRef<((force?: boolean) => Promise<void>) | null>(
       null,
     );
@@ -1001,6 +1054,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         wordLensTasksRef.current.clear();
         characterLensTasksRef.current.clear();
         characterLensPreloadCancelsRef.current = [];
+        characterBackfillAttemptsRef.current.clear();
       };
     }, [bookKey]);
 
@@ -2618,7 +2672,12 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           removeCharacterLensAnnotations(doc);
           return;
         }
-        await backfillCharacterAppearanceExcerpts(doc, sectionIndex);
+        const profileCount = store.getBookProfiles(bookKey).length;
+        const backfillKey = `${bookKey}:${sectionIndex}:${profileCount}`;
+        if (!characterBackfillAttemptsRef.current.has(backfillKey)) {
+          characterBackfillAttemptsRef.current.add(backfillKey);
+          await backfillCharacterAppearanceExcerpts(doc, sectionIndex);
+        }
         if (!force && store.isSectionScanned(bookKey, sectionIndex)) {
           const annotationCount = await refreshCharacterLensDoc(doc, sectionIndex);
           onCharacterLensStatusRef.current?.({
@@ -2660,7 +2719,11 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             sectionIndex,
             progress: 15,
           });
-          const chapterText = doc.body?.textContent || "";
+          const readingOffset =
+            sectionIndex === characterPosition?.sectionIndex
+              ? characterPosition?.textOffset
+              : undefined;
+          const chapterText = getCharacterLensChapterText(doc, readingOffset);
           if (chapterText.trim().length < 40) {
             store.saveAnalysisRun(bookKey, {
               id: analysisRunId,
@@ -2703,6 +2766,13 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             chapterText,
             chapterTitle,
             knownKnowledge: knowledge,
+            onChunkProgress: (completedChunks, totalChunks) => {
+              onCharacterLensStatusRef.current?.({
+                phase: "analyzing",
+                sectionIndex,
+                progress: 20 + Math.round((completedChunks / Math.max(1, totalChunks)) * 52),
+              });
+            },
           });
           onCharacterLensStatusRef.current?.({
             phase: "analyzing",
@@ -2838,16 +2908,25 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
 
     useEffect(() => {
       if (!viewReady) return;
-      const renderer = viewRef.current?.renderer as { index?: number } | undefined;
+      const renderer = viewRef.current?.renderer as
+        | { index?: number; primaryIndex?: number }
+        | undefined;
       const contents = (viewRef.current?.renderer?.getContents?.() ?? []) as Array<{
         doc?: Document;
         index?: number;
       }>;
-      const activeIndex = typeof renderer?.index === "number" ? renderer.index : null;
+      const activeIndex = getActiveRendererSectionIndex(renderer, characterPosition?.sectionIndex);
       const content =
         (activeIndex !== null ? contents.find((item) => item.index === activeIndex) : undefined) ??
+        (characterPosition?.sectionIndex !== undefined
+          ? contents.find((item) => item.index === characterPosition.sectionIndex)
+          : undefined) ??
         contents[0];
-      if (content?.doc) scheduleCharacterLens(content.doc as Document, 0);
+      if (content?.doc) {
+        const sectionIndex =
+          typeof content.index === "number" ? content.index : (activeIndex ?? 0);
+        scheduleCharacterLens(content.doc as Document, sectionIndex);
+      }
     }, [
       characterPosition?.chapterCompleted,
       characterPosition?.sectionIndex,
@@ -2863,12 +2942,21 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           index?: number;
         }>;
         if (force) {
-          const renderer = viewRef.current?.renderer as { index?: number } | undefined;
-          const activeIndex = typeof renderer?.index === "number" ? renderer.index : null;
+          const renderer = viewRef.current?.renderer as
+            | { index?: number; primaryIndex?: number }
+            | undefined;
+          const activeIndex = getActiveRendererSectionIndex(
+            renderer,
+            characterPosition?.sectionIndex,
+          );
           const content =
             (activeIndex !== null
               ? contents.find((item) => item.index === activeIndex)
-              : undefined) ?? contents[0];
+              : undefined) ??
+            (characterPosition?.sectionIndex !== undefined
+              ? contents.find((item) => item.index === characterPosition.sectionIndex)
+              : undefined) ??
+            contents[0];
           if (content?.doc) {
             const sectionIndex = typeof content.index === "number" ? content.index : 0;
             await analyzeCharacterLensDoc(content.doc as Document, sectionIndex, true);
@@ -2885,7 +2973,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
       return () => {
         analyzeCurrentCharacterLensRef.current = null;
       };
-    }, [analyzeCharacterLensDoc, scheduleCharacterLens]);
+    }, [analyzeCharacterLensDoc, characterPosition?.sectionIndex, scheduleCharacterLens]);
 
     // --- Section load handler ---
     // Use stable ref-based handler so openBook can register it once and it always

@@ -1,0 +1,118 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { AIConfig } from "../types/chat";
+
+const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
+
+vi.mock("../ai/llm-provider", () => ({
+  createChatModel: vi.fn(async () => ({ invoke: invokeMock })),
+}));
+
+import { createCharacterLensKnowledge } from "./character-lens-knowledge";
+import {
+  analyzeCharacterKnowledgeWithAI,
+  splitCharacterKnowledgeChunks,
+} from "./character-lens-knowledge-ai";
+
+beforeEach(() => {
+  invokeMock.mockReset();
+  invokeMock.mockResolvedValue({
+    content: JSON.stringify({
+      scenes: [],
+      personas: [],
+      mentions: [],
+      resolutions: [],
+      claims: [],
+      events: [],
+    }),
+  });
+});
+
+describe("splitCharacterKnowledgeChunks", () => {
+  it("keeps a short chapter in one chunk", () => {
+    const text = "A short chapter.";
+    expect(splitCharacterKnowledgeChunks(text)).toEqual([
+      { text, startOffset: 0, endOffset: text.length },
+    ]);
+  });
+
+  it("splits at natural boundaries and preserves exact source offsets", () => {
+    const paragraph = `${"甲".repeat(240)}。\n\n`;
+    const text = paragraph.repeat(6);
+    const chunks = splitCharacterKnowledgeChunks(text, 1_000);
+
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.map((chunk) => chunk.text).join("")).toBe(text);
+    for (const chunk of chunks) {
+      expect(chunk.text.length).toBeLessThanOrEqual(1_000);
+      expect(text.slice(chunk.startOffset, chunk.endOffset)).toBe(chunk.text);
+    }
+  });
+
+  it("chunks the chapter and caps accumulated history", async () => {
+    const bookVersion = "version-1";
+    const knowledge = createCharacterLensKnowledge("book", bookVersion);
+    for (let index = 0; index < 120; index++) {
+      const id = `persona-${index}`;
+      const name = `Person${index}`;
+      knowledge.personas[id] = {
+        id,
+        displayName: name,
+        firstEvidence: {
+          quote: name,
+          anchor: {
+            bookVersion,
+            sectionIndex: 0,
+            blockIndex: 0,
+            startOffset: index,
+            endOffset: index + name.length,
+            excerpt: name,
+          },
+        },
+        createdAt: 1,
+        updatedAt: 1,
+        origin: "auto",
+      };
+    }
+    for (let index = 0; index < 240; index++) {
+      const id = `claim-${index}`;
+      knowledge.claims[id] = {
+        id,
+        subjectPersonaId: `persona-${index % 120}`,
+        kind: "identity",
+        text: `Historical clue ${index}`,
+        sourceType: "narrator",
+        evidence: {
+          quote: `Historical clue ${index}`,
+          anchor: {
+            bookVersion,
+            sectionIndex: 0,
+            blockIndex: 0,
+            startOffset: index,
+            endOffset: index + 10,
+            excerpt: `Historical clue ${index}`,
+          },
+        },
+        unlockedAt: { sectionIndex: 0, blockIndex: 0, startOffset: index },
+        updatedAt: 1,
+        origin: "auto",
+      };
+    }
+
+    const chapterText = Array.from({ length: 3_000 }, () => "章节正文内容。").join("");
+    await analyzeCharacterKnowledgeWithAI({
+      aiConfig: {} as unknown as AIConfig,
+      bookId: "book",
+      bookVersion,
+      sectionIndex: 1,
+      chapterTitle: "Chapter",
+      chapterText,
+      knownKnowledge: knowledge,
+    });
+
+    expect(invokeMock.mock.calls.length).toBeGreaterThan(1);
+    const firstPayload = JSON.parse(invokeMock.mock.calls[0][0][1].content as string);
+    expect(firstPayload.chapterText.length).toBeLessThanOrEqual(16_000);
+    expect(firstPayload.knownPersonas.length).toBeLessThanOrEqual(60);
+    expect(firstPayload.knownClaims.length).toBeLessThanOrEqual(100);
+  });
+});

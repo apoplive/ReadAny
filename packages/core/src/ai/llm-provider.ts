@@ -2,8 +2,8 @@ import type { BaseChatModel } from "@langchain/core/language_models/chat_models"
 import type { AIConfig, AIEndpoint } from "../types";
 import { providerRequiresApiKey } from "../utils";
 import { formatApiHost, getDefaultBaseUrl, usesResponsesApi } from "../utils/api";
-import { resolveModelTemperature } from "./temperature";
 import { logAIEndpointDebug, summarizeDebugText } from "./request-debug";
+import { resolveModelTemperature } from "./temperature";
 
 /**
  * Optional custom fetch for streaming support (e.g. expo/fetch in React Native).
@@ -544,6 +544,7 @@ export interface LLMOptions {
   maxTokens?: number;
   streaming?: boolean;
   deepThinking?: boolean;
+  reasoningEffort?: "low" | "medium" | "high";
 }
 
 /**
@@ -598,6 +599,7 @@ export async function createChatModel(
     maxTokens: options.maxTokens ?? config.maxTokens,
     streaming: options.streaming,
     deepThinking: options.deepThinking,
+    reasoningEffort: options.reasoningEffort,
   });
 }
 
@@ -619,6 +621,10 @@ export async function createChatModelFromEndpoint(
   const maxTokens = options.maxTokens ?? 8192;
   const streaming = options.streaming ?? true;
   const endpointFetch = getEndpointFetch(endpoint, model);
+  const openRouterReasoning =
+    endpoint.provider === "openrouter" && options.reasoningEffort
+      ? { reasoning: { effort: options.reasoningEffort } }
+      : undefined;
 
   switch (endpoint.provider) {
     case "anthropic": {
@@ -770,9 +776,10 @@ export async function createChatModelFromEndpoint(
 
     default: {
       const isDeepSeek =
-        endpoint.baseUrl?.includes("deepseek") ||
-        model?.toLowerCase().includes("deepseek") ||
-        model?.toLowerCase().includes("reasoner");
+        endpoint.provider !== "openrouter" &&
+        (endpoint.baseUrl?.includes("deepseek") ||
+          model?.toLowerCase().includes("deepseek") ||
+          model?.toLowerCase().includes("reasoner"));
 
       if (isDeepSeek) {
         const { ChatDeepSeek } = await import("@langchain/deepseek");
@@ -848,6 +855,10 @@ export async function createChatModelFromEndpoint(
       // For Ollama / LM Studio, pass `think: true` so reasoning models
       // (e.g. Qwen3, DeepSeek-R1) return their thinking process.
       const isLocalProvider = endpoint.provider === "ollama" || endpoint.provider === "lmstudio";
+      const modelKwargs = {
+        ...(isLocalProvider ? { think: true } : {}),
+        ...(openRouterReasoning ?? {}),
+      };
 
       const baseURL = getEndpointBaseUrl(endpoint);
       const defaultHeaders = getPerplexityDefaultHeaders(baseURL);
@@ -864,7 +875,7 @@ export async function createChatModelFromEndpoint(
         maxTokens,
         streaming,
         useResponsesApi: usesResponsesApi(endpoint, model),
-        ...(isLocalProvider ? { modelKwargs: { think: true } } : {}),
+        ...(Object.keys(modelKwargs).length ? { modelKwargs } : {}),
       });
     }
   }
