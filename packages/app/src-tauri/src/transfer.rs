@@ -55,6 +55,16 @@ pub struct BinaryHttpResponse {
     body_base64: String,
 }
 
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextHttpResponse {
+    status: u16,
+    url: String,
+    content_type: Option<String>,
+    cf_mitigated: Option<String>,
+    body_base64: String,
+}
+
 fn ascii_header_value(value: &reqwest::header::HeaderValue) -> String {
     String::from_utf8_lossy(value.as_bytes())
         .chars()
@@ -97,6 +107,50 @@ pub async fn http_fetch_binary(
         content_type,
         content_disposition,
         content_length,
+        body_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+    })
+}
+
+/// Fetch a text/HTML response inside Rust while preserving browser-supplied
+/// cookies and User-Agent. This bypasses WebView request restrictions for
+/// Cloudflare-protected catalog sites such as Wenku8.
+#[tauri::command(async)]
+pub async fn http_fetch_text(
+    url: String,
+    headers: HashMap<String, String>,
+    timeout_ms: Option<u64>,
+) -> Result<TextHttpResponse, String> {
+    let timeout = timeout_ms.unwrap_or(30_000).clamp(1_000, 300_000);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(timeout))
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .build()
+        .map_err(|error| format!("failed to build HTTP client: {error}"))?;
+    let response = client
+        .get(&url)
+        .headers(to_header_map(&headers))
+        .send()
+        .await
+        .map_err(|error| format!("HTTP text request failed: {error}"))?;
+    let status = response.status().as_u16();
+    let final_url = response.url().to_string();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .map(ascii_header_value);
+    let cf_mitigated = response
+        .headers()
+        .get("cf-mitigated")
+        .map(ascii_header_value);
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|error| format!("HTTP text response failed: {error}"))?;
+    Ok(TextHttpResponse {
+        status,
+        url: final_url,
+        content_type,
+        cf_mitigated,
         body_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
     })
 }

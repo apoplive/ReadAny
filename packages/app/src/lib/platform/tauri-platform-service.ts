@@ -26,6 +26,15 @@ function isTauriRuntimeAvailable(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+function isWenku8Url(rawUrl: string): boolean {
+  try {
+    const url = new URL(rawUrl);
+    return url.protocol === "https:" && /(^|\.)wenku8\.(?:net|cc|com)$/i.test(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
 function ensureTauriRuntimeForLAN(): void {
   if (!isTauriRuntimeAvailable()) {
     throw new Error(TAURI_LAN_RUNTIME_ERROR);
@@ -222,6 +231,29 @@ export class TauriPlatformService implements IPlatformService {
       onDownloadProgress,
       ...fetchOptions
     } = options ?? {};
+    if (isWenku8Url(url)) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const payload = await invoke<{
+        status: number;
+        url: string;
+        contentType: string | null;
+        cfMitigated: string | null;
+        bodyBase64: string;
+      }>("http_fetch_text", {
+        url,
+        headers: fetchOptions.headers,
+        timeoutMs: _timeoutMs,
+      });
+      const binary = atob(payload.bodyBase64);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index++) {
+        bytes[index] = binary.charCodeAt(index);
+      }
+      const headers = new Headers();
+      if (payload.contentType) headers.set("content-type", payload.contentType);
+      if (payload.cfMitigated) headers.set("cf-mitigated", payload.cfMitigated);
+      return new Response(bytes, { status: payload.status, headers });
+    }
     if (
       responseType === "arraybuffer" &&
       !onDownloadProgress &&
