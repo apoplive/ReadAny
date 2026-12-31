@@ -46,6 +46,7 @@ import { useReadingSession } from "@readany/core/hooks/use-reading-session";
 import { createSelectionNoteMutation, createStylusAnnotation } from "@readany/core/reader";
 import {
   analyzeCharactersWithAI,
+  detectCharactersWithVectorIndex,
   findCharacterAppearances,
   getPlatformService,
   getWordLensGlossary,
@@ -989,34 +990,51 @@ export function ReaderScreen({ route, navigation }: Props) {
     characterAnalysisInFlightRef.current.add(sectionIndex);
     void (async () => {
       try {
+        const sectionTexts = await bridge.getSectionTexts(sectionIndex);
         const paragraphs = await bridge.getChapterParagraphs();
-        const chapterText = paragraphs.map((paragraph) => paragraph.text).join("\n").trim();
+        const paragraphText = paragraphs.map((paragraph) => paragraph.text).join("\n").trim();
+        const currentSection = sectionTexts.find((section) => section.index === sectionIndex);
+        const chapterText =
+          paragraphText.length >= 40 ? paragraphText : (currentSection?.text || "").trim();
         if (chapterText.length < 40) {
           store.markSectionScanned(bookId, sectionIndex);
           return;
         }
-        const sectionTexts = await bridge.getSectionTexts(sectionIndex);
+        const indexedSectionTexts = currentSection
+          ? sectionTexts
+          : [
+              ...sectionTexts,
+              {
+                index: sectionIndex,
+                title: currentChapter || `第 ${sectionIndex + 1} 章`,
+                text: chapterText,
+              },
+            ].sort((left, right) => left.index - right.index);
         const chapterTitle =
-          sectionTexts.find((section) => section.index === sectionIndex)?.title ||
-          currentChapter ||
-          `第 ${sectionIndex + 1} 章`;
-        const detections = await analyzeCharactersWithAI(
-          useSettingsStore.getState().aiConfig,
-          {
+          currentSection?.title || currentChapter || `第 ${sectionIndex + 1} 章`;
+        const knownProfiles = store.getBookProfiles(bookId);
+        let detections = await detectCharactersWithVectorIndex({
+          bookId,
+          sectionIndex,
+          chapterText,
+          knownProfiles,
+        });
+        if (detections === null) {
+          detections = await analyzeCharactersWithAI(useSettingsStore.getState().aiConfig, {
             bookTitle: bookId,
             chapterIndex: sectionIndex,
             chapterTitle,
             chapterText,
-            knownProfiles: store.getBookProfiles(bookId),
-            chapterTitles: sectionTexts.map(({ index, title }) => ({ index, title })),
-          },
-        );
+            knownProfiles,
+            chapterTitles: indexedSectionTexts.map(({ index, title }) => ({ index, title })),
+          });
+        }
         if (detections.length) {
           store.upsertCharacters(
             bookId,
             detections.map((detection) => ({
               ...detection,
-              appearances: findCharacterAppearances(detection, sectionTexts, sectionIndex),
+              appearances: findCharacterAppearances(detection, indexedSectionTexts, sectionIndex),
             })),
           );
           const profiles = store.getBookProfiles(bookId);

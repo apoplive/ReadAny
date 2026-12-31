@@ -26,7 +26,7 @@ import { OPDS_PRESETS, downloadBookFromUrl } from "@readany/core/import/opds-cli
 import { WENKU8_SOURCE_URL } from "@readany/core/import/wenku8-source";
 import { useOpdsSourceStore } from "@readany/core/stores/opds-source-store";
 import { File, Paths } from "expo-file-system";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
@@ -92,6 +92,7 @@ function CatalogImportBrowserScreen({
   const [localBusy, setLocalBusy] = useState(false);
   const [importingKey, setImportingKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const autoConnected = useRef(false);
   const preset = OPDS_PRESETS.find((item) => item.id === sourceId);
   const matchingSavedSources = savedSources.filter((source) => source.kind === kind);
   const savedSource = matchingSavedSources.find((source) => source.id === sourceId);
@@ -109,6 +110,12 @@ function CatalogImportBrowserScreen({
     reset,
   } = useBookSourceBrowser();
   const busy = localBusy || browserBusy || importingKey !== null;
+
+  useEffect(() => {
+    if (!isLightNovel || autoConnected.current) return;
+    autoConnected.current = true;
+    void connectSource(createLightNovelSourceAdapter(WENKU8_SOURCE_URL));
+  }, [connectSource, isLightNovel]);
 
   const s = useMemo(
     () =>

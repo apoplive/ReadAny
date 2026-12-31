@@ -13,6 +13,7 @@ import {
   LightNovelImportBrowserScreen,
   OpdsImportBrowserScreen,
 } from "@/screens/library/OpdsImportBrowserScreen";
+import { ZLibraryImportBrowserScreen } from "@/screens/library/ZLibraryImportBrowserScreen";
 import { WebDavImportBrowserScreen } from "@/screens/library/WebDavImportBrowserScreen";
 import AISettingsScreen from "@/screens/settings/AISettingsScreen";
 import AboutScreen from "@/screens/settings/AboutScreen";
@@ -57,6 +58,7 @@ export type RootStackParamList = {
   CalibreImportBrowser: { address: string; username: string; password: string };
   OpdsImportBrowser: undefined;
   LightNovelImportBrowser: undefined;
+  ZLibraryImportBrowser: undefined;
 };
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -151,6 +153,11 @@ export function RootNavigator() {
             <Stack.Screen
               name="LightNovelImportBrowser"
               component={LightNovelImportBrowserScreen}
+              options={{ animation: "slide_from_right" }}
+            />
+            <Stack.Screen
+              name="ZLibraryImportBrowser"
+              component={ZLibraryImportBrowserScreen}
               options={{ animation: "slide_from_right" }}
             />
             <Stack.Screen

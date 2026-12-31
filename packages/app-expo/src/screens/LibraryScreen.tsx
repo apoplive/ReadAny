@@ -573,6 +573,11 @@ export function LibraryScreen() {
     nav.navigate("LightNovelImportBrowser");
   }, [nav]);
 
+  const handleOpenZLibrary = useCallback(() => {
+    setSourceSheetOpen(false);
+    nav.navigate("ZLibraryImportBrowser");
+  }, [nav]);
+
   const handleCalibreConnected = useCallback(
     (credentials: { address: string; username: string; password: string }) => {
       setCalibreConnectOpen(false);
@@ -1209,6 +1214,7 @@ export function LibraryScreen() {
         onPickCalibreWeb={handleOpenCalibreWeb}
         onPickOpds={handleOpenOpds}
         onPickLightNovel={handleOpenLightNovel}
+        onPickZLibrary={handleOpenZLibrary}
       />
       <WebDavConnectSheet
         visible={temporaryWebDavOpen}

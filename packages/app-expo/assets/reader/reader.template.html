@@ -5385,6 +5385,24 @@ html, body {
       return null;
     }
 
+    function getLoadedLensDocs() {
+      var docs = [];
+      if (view && view.renderer && view.renderer.getContents) {
+        var contents = view.renderer.getContents();
+        if (contents && contents.length) {
+          for (var i = 0; i < contents.length; i++) {
+            var contentDoc = contents[i] && contents[i].doc;
+            if (contentDoc && contentDoc.body && docs.indexOf(contentDoc) < 0) docs.push(contentDoc);
+          }
+        }
+      }
+      if (!docs.length) {
+        var currentDoc = getCurrentWordLensDoc();
+        if (currentDoc) docs.push(currentDoc);
+      }
+      return docs;
+    }
+
     function findWordLensRuby(target) {
       var el = target;
       while (el && el.nodeType === 1) {
@@ -5570,13 +5588,15 @@ html, body {
       try {
         var parsed = typeof profilesJson === 'string' ? JSON.parse(profilesJson) : profilesJson;
         _characterLensProfiles = Array.isArray(parsed) ? parsed : [];
-        doInjectCharacterLens(getCurrentWordLensDoc());
+        var docs = getLoadedLensDocs();
+        for (var i = 0; i < docs.length; i++) doInjectCharacterLens(docs[i]);
       } catch(e) { console.error('[CharacterLens] Failed to set profiles:', e); }
     };
 
     window.removeCharacterLens = function() {
       _characterLensProfiles = [];
-      characterLensRemove(getCurrentWordLensDoc());
+      var docs = getLoadedLensDocs();
+      for (var i = 0; i < docs.length; i++) characterLensRemove(docs[i]);
     };
 
     // Called from RN to set dict data

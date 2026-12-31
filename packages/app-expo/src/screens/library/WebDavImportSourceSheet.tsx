@@ -33,6 +33,7 @@ interface WebDavImportSourceSheetProps {
   onPickCalibreWeb: () => void;
   onPickOpds: () => void;
   onPickLightNovel: () => void;
+  onPickZLibrary: () => void;
 }
 
 export function WebDavImportSourceSheet({
@@ -48,6 +49,7 @@ export function WebDavImportSourceSheet({
   onPickCalibreWeb,
   onPickOpds,
   onPickLightNovel,
+  onPickZLibrary,
 }: WebDavImportSourceSheetProps) {
   const { t } = useTranslation();
   const colors = useColors();
@@ -237,6 +239,23 @@ export function WebDavImportSourceSheet({
                 <View style={s.optionText}>
                   <Text style={s.optionTitle}>
                     {t("library.lightNovel.menuTitle", "轻小说书源")}
+                  </Text>
+                </View>
+                <ChevronRightIcon size={16} color={colors.mutedForeground} />
+              </TouchableOpacity>
+              <View style={s.separator} />
+
+              <TouchableOpacity
+                style={s.optionCard}
+                onPress={onPickZLibrary}
+                activeOpacity={0.85}
+              >
+                <View style={s.iconWrap}>
+                  <BookOpenIcon size={18} color={colors.primary} />
+                </View>
+                <View style={s.optionText}>
+                  <Text style={s.optionTitle}>
+                    {t("library.zlibrary.title", "从 Z-Library 导入书籍")}
                   </Text>
                 </View>
                 <ChevronRightIcon size={16} color={colors.mutedForeground} />
