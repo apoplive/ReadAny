@@ -2393,6 +2393,11 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         if (!sectionHref) return `第 ${index + 1} 章`;
         const exact = flatToc.find((item) => normalizeHref(item.href) === sectionHref);
         if (exact?.title) return exact.title;
+        const sectionFilename = sectionHref.split("/").pop() || "";
+        const sameFile = flatToc.find(
+          (item) => (normalizeHref(item.href).split("/").pop() || "") === sectionFilename,
+        );
+        if (sameFile?.title) return sameFile.title;
         const relative = flatToc.find((item) => {
           const tocHref = normalizeHref(item.href);
           return Boolean(

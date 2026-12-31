@@ -1,5 +1,6 @@
 import { XIcon } from "@/components/ui/Icon";
 import { useColors } from "@/styles/theme";
+import { isCharacterAppearanceVerified } from "@readany/core/services/character-lens-service";
 import type { CharacterLensProfile } from "@readany/core/types";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { useTranslation } from "react-i18next";
@@ -14,6 +15,18 @@ interface Props {
 export function CharacterLensModal({ visible, profile, onClose, onNavigate }: Props) {
   const colors = useColors();
   const { t } = useTranslation();
+  const appearances = (profile?.appearances ?? []).filter(
+    (appearance) => !profile || isCharacterAppearanceVerified(profile, appearance),
+  );
+  const getChapterLabel = (index: number, title: string) => {
+    const fallback = t("characterLens.chapter", "第 {{index}} 章", { index: index + 1 });
+    const normalizedTitle = title.trim();
+    if (!normalizedTitle) return fallback;
+    if (/^第\s*[0-9一二三四五六七八九十百零〇两]+\s*章|^chapter\s*\d+/i.test(normalizedTitle)) {
+      return normalizedTitle;
+    }
+    return `${fallback} · ${normalizedTitle}`;
+  };
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
@@ -41,8 +54,8 @@ export function CharacterLensModal({ visible, profile, onClose, onNavigate }: Pr
           <Text style={[styles.sectionTitle, { color: colors.mutedForeground }]}> 
             {t("characterLens.appearances", "出现章节")}
           </Text>
-          {profile?.appearances.length ? (
-            profile.appearances.map((appearance) => (
+          {appearances.length ? (
+            appearances.map((appearance) => (
               <TouchableOpacity
                 key={appearance.chapterIndex}
                 style={[styles.chapterBtn, { backgroundColor: colors.muted }]}
@@ -52,7 +65,7 @@ export function CharacterLensModal({ visible, profile, onClose, onNavigate }: Pr
                 }}
               >
                 <Text style={[styles.chapterText, { color: colors.foreground }]} numberOfLines={1}>
-                  {appearance.chapterTitle}
+                  {getChapterLabel(appearance.chapterIndex, appearance.chapterTitle)}
                 </Text>
               </TouchableOpacity>
             ))

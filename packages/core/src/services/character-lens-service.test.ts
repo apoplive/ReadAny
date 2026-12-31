@@ -5,6 +5,7 @@ import {
   extractJson,
   findCharacterAppearances,
   findCharacterNameMatch,
+  isCharacterAppearanceVerified,
   responseText,
 } from "./character-lens-service";
 
@@ -44,6 +45,24 @@ describe("character lens matching", () => {
     expect(
       findCharacterNameMatch({ name: "益田", aliases: ["偵探"], identity: "" }, "一个侦探"),
     ).toBeNull();
+  });
+
+  it("rejects stale appearance excerpts that contain no character name", () => {
+    const profile = {
+      name: "益田",
+      aliases: ["主任偵探", "偵探", "益田先生"],
+      identity: "侦探",
+    };
+    expect(
+      isCharacterAppearanceVerified(profile, {
+        excerpt: "玫瑰十字偵探社的偵探榎木津禮二郎，可以看見別人的記憶。",
+      }),
+    ).toBe(false);
+    expect(
+      isCharacterAppearanceVerified(profile, {
+        excerpt: "名片還在印。對了……益田問。",
+      }),
+    ).toBe(true);
   });
 
   it("uses the vector index and ignores matches from unread chapters", async () => {

@@ -1,4 +1,7 @@
-import { getCharacterNameTerms } from "@readany/core/services/character-lens-service";
+import {
+  getCharacterNameTerms,
+  isCharacterAppearanceVerified,
+} from "@readany/core/services/character-lens-service";
 import type { CharacterLensProfile } from "@readany/core/types";
 import { MapPin, UserRound, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -11,6 +14,15 @@ interface CharacterLensPopoverProps {
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function getChapterLabel(title: string, fallback: string): string {
+  const normalizedTitle = title.trim();
+  if (!normalizedTitle) return fallback;
+  if (/^第\s*[0-9一二三四五六七八九十百零〇两]+\s*章|^chapter\s*\d+/i.test(normalizedTitle)) {
+    return normalizedTitle;
+  }
+  return `${fallback} · ${normalizedTitle}`;
 }
 
 function HighlightedExcerpt({ profile, text }: { profile: CharacterLensProfile; text: string }) {
@@ -38,6 +50,9 @@ function HighlightedExcerpt({ profile, text }: { profile: CharacterLensProfile; 
 
 export function CharacterLensPopover({ profile, position, onClose }: CharacterLensPopoverProps) {
   const { t } = useTranslation();
+  const appearances = profile.appearances.filter((appearance) =>
+    isCharacterAppearanceVerified(profile, appearance),
+  );
   return (
     <div
       className="fixed z-50 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-background shadow-xl"
@@ -71,13 +86,13 @@ export function CharacterLensPopover({ profile, position, onClose }: CharacterLe
           <div className="mb-2 text-xs font-medium text-muted-foreground">
             {t("characterLens.appearances", "出现片段")}
           </div>
-          {profile.appearances.length === 0 ? (
+          {appearances.length === 0 ? (
             <p className="text-xs text-muted-foreground">
               {t("characterLens.noAppearances", "暂无出现记录")}
             </p>
           ) : (
             <div className="space-y-2">
-              {profile.appearances.map((appearance) => (
+              {appearances.map((appearance) => (
                 <div
                   key={appearance.chapterIndex}
                   className="flex w-full items-start gap-2 px-1 py-1 text-left"
@@ -85,7 +100,12 @@ export function CharacterLensPopover({ profile, position, onClose }: CharacterLe
                   <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
                   <div className="min-w-0">
                     <div className="text-[10px] text-muted-foreground">
-                      {appearance.chapterTitle}
+                      {getChapterLabel(
+                        appearance.chapterTitle,
+                        t("characterLens.chapter", "第 {{index}} 章", {
+                          index: appearance.chapterIndex + 1,
+                        }),
+                      )}
                     </div>
                     <p className="text-xs leading-5 text-foreground">
                       {appearance.excerpt ? (

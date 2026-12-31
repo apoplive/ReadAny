@@ -461,6 +461,17 @@ export function characterNameMatchesText(name: string, text: string): boolean {
   return pattern.test(text);
 }
 
+export function isCharacterAppearanceVerified(
+  profile: Pick<CharacterLensProfile, "name" | "aliases">,
+  appearance: Pick<CharacterAppearance, "excerpt">,
+): boolean {
+  const excerpt = appearance.excerpt?.trim();
+  if (!excerpt) return true;
+  return getCharacterNameTerms(profile).some((name) =>
+    characterNameMatchesText(name, excerpt),
+  );
+}
+
 export function findCharacterNameMatch(
   detection: CharacterDetection,
   text: string,

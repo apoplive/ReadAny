@@ -4538,13 +4538,20 @@ html, body {
         const results = [];
         const limit = Math.min(sections.length - 1, Math.max(0, Number(maxIndex) || 0), 199);
         const tocLabelMap = new Map();
+        const tocFilenameMap = new Map();
+        const normalizeHrefPath = function (href) {
+          const path = String(href || '').split(/[?#]/)[0].replace(/^\.\//, '').replace(/^\/+/, '');
+          try { return decodeURIComponent(path); } catch (e) { return path; }
+        };
         (function collectToc(items) {
           if (!Array.isArray(items)) return;
           for (const item of items) {
             if (item && item.href) {
-              const href = String(item.href).split('#')[0];
+              const href = normalizeHrefPath(item.href);
               const label = String(item.label || item.title || '').trim();
               if (label && !tocLabelMap.has(href)) tocLabelMap.set(href, label);
+              const filename = href.split('/').pop() || '';
+              if (label && filename && !tocFilenameMap.has(filename)) tocFilenameMap.set(filename, label);
             }
             if (item && Array.isArray(item.subitems)) collectToc(item.subitems);
           }
@@ -4554,10 +4561,11 @@ html, body {
           if (!section || typeof section.createDocument !== 'function') continue;
           try {
             const doc = await section.createDocument();
-            const hrefKey = String(section.href || section.id || '').split('#')[0];
+            const hrefKey = normalizeHrefPath(section.href || section.id || '');
+            const filename = hrefKey.split('/').pop() || '';
             results.push({
               index,
-              title: tocLabelMap.get(hrefKey) || `第 ${index + 1} 章`,
+              title: tocLabelMap.get(hrefKey) || tocFilenameMap.get(filename) || `第 ${index + 1} 章`,
               text: String((doc.body && doc.body.textContent) || '').slice(0, 100000),
             });
           } catch (error) {
