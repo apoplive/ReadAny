@@ -544,7 +544,7 @@ export interface LLMOptions {
   maxTokens?: number;
   streaming?: boolean;
   deepThinking?: boolean;
-  reasoningEffort?: "low" | "medium" | "high";
+  reasoningEffort?: "none" | "low" | "medium" | "high";
 }
 
 /**
@@ -623,7 +623,9 @@ export async function createChatModelFromEndpoint(
   const endpointFetch = getEndpointFetch(endpoint, model);
   const openRouterReasoning =
     endpoint.provider === "openrouter" && options.reasoningEffort
-      ? { reasoning: { effort: options.reasoningEffort } }
+      ? options.reasoningEffort === "none"
+        ? { reasoning: { enabled: false } }
+        : { reasoning: { effort: options.reasoningEffort } }
       : undefined;
 
   switch (endpoint.provider) {

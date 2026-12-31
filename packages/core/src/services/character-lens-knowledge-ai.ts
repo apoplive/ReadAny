@@ -655,7 +655,7 @@ export async function analyzeCharacterKnowledgeWithAI(
     temperature: 0.1,
     maxTokens: 12_288,
     streaming: false,
-    reasoningEffort: "low",
+    reasoningEffort: "none",
   });
   const systemPrompt = [
     "You build a spoiler-safe character knowledge graph for one chapter of a book.",
@@ -724,6 +724,7 @@ export async function analyzeCharacterKnowledgeWithAI(
       text?: unknown;
       additional_kwargs?: { reasoning_content?: unknown };
       kwargs?: { content?: unknown };
+      response_metadata?: { finish_reason?: unknown };
     };
     const responseContent = [
       responseText(responseRecord.content),
@@ -732,8 +733,9 @@ export async function analyzeCharacterKnowledgeWithAI(
       responseText(responseRecord.kwargs?.content),
     ].find(Boolean);
     if (!responseContent) {
+      const finishReason = responseText(responseRecord.response_metadata?.finish_reason);
       throw new Error(
-        `AI 未返回人物透镜结构化结果（第 ${chunkIndex + 1}/${chunks.length} 段，模型可能耗尽输出上限）`,
+        `AI 未返回人物透镜结构化结果（第 ${chunkIndex + 1}/${chunks.length} 段${finishReason ? `，结束原因 ${finishReason}` : ""}）`,
       );
     }
     const raw = recordValue(extractJson(responseContent));
