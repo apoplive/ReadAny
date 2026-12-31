@@ -244,7 +244,10 @@ describe("Wenku8Client", () => {
   });
 
   it("downloads the chapter list as an EPUB", async () => {
-    const catalog = `<html><body><table><tr><td><a href="100.htm">第一章</a></td></tr></table></body></html>`;
+    const catalog = `<html><body>
+      <a href="/book/12345.htm">返回书页</a>
+      <table><tr><td><a href="100.htm">第一章</a></td></tr></table>
+    </body></html>`;
     const chapter = `<html><body><div id="title">第一章</div><div id="content">正文内容</div></body></html>`;
     const fetcher = vi.fn(async (url: string) =>
       gbkResponse(url.endsWith("index.htm") ? catalog : chapter),

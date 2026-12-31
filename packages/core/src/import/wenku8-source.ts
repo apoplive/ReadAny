@@ -469,17 +469,26 @@ export class Wenku8Client {
       signal,
     );
     const $ = load(catalogHtml);
-    const chapterLinks: Array<{ id: string; title: string }> = [];
+    const chapterLinks: Array<{ id: string; title: string; url: string }> = [];
     const seen = new Set<string>();
+    const catalogDirectory = new URL("./", resolvedCatalogUrl);
     for (const node of $("a[href]").toArray()) {
       const link = $(node);
       const href = link.attr("href") || "";
-      const filename = href.split("/").pop() || "";
-      const chapterId = filename.match(/^(\d+)\.htm(?:$|[?#])/)?.[1];
+      let chapterUrl: URL;
+      try {
+        chapterUrl = new URL(href, resolvedCatalogUrl);
+      } catch {
+        continue;
+      }
+      if (chapterUrl.origin !== catalogDirectory.origin) continue;
+      if (!chapterUrl.pathname.startsWith(catalogDirectory.pathname)) continue;
+      const relativePath = chapterUrl.pathname.slice(catalogDirectory.pathname.length);
+      const chapterId = relativePath.match(/^(\d+)\.htm$/)?.[1];
       const title = link.text().trim();
       if (!chapterId || !title || seen.has(chapterId)) continue;
       seen.add(chapterId);
-      chapterLinks.push({ id: chapterId, title });
+      chapterLinks.push({ id: chapterId, title, url: chapterUrl.href });
     }
     if (!chapterLinks.length) throw new OpdsError("feed");
 
@@ -488,8 +497,7 @@ export class Wenku8Client {
       const batch = chapterLinks.slice(start, start + 4);
       const loaded = await Promise.all(
         batch.map(async (chapter) => {
-          const chapterUrl = new URL(`${chapter.id}.htm`, resolvedCatalogUrl).href;
-          const { html, url } = await this.requestHtml(chapterUrl, signal);
+          const { html, url } = await this.requestHtml(chapter.url, signal);
           const title = load(html)("#title").first().text().trim() || chapter.title;
           return { title, bodyHtml: parseChapterBody(html), sourceUrl: url.href };
         }),
