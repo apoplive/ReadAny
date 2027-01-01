@@ -163,7 +163,7 @@
 
   <script>
 (() => {
-  // packages/core/src/reader/justified-text.ts
+  // ../core/src/reader/justified-text.ts
   var BR_CONTAINER_SELECTOR = "p, div, blockquote, dd, li, h1, h2, h3, h4, h5, h6, td, th, section, article, caption, figcaption";
   var PIN_ATTR = "data-readany-justify-pinned";
   var ORIGINAL_ATTR = "data-readany-justify-original";
@@ -332,7 +332,7 @@ ${rules.map((rule) => `  ${rule}`).join("\n")}
     };
   }
 
-  // packages/core/src/reader/justified-text-entry.ts
+  // ../core/src/reader/justified-text-entry.ts
   installReadAnyJustifiedText(globalThis);
 })();
 
@@ -1798,7 +1798,10 @@ ${rules.map((rule) => `  ${rule}`).join("\n")}
             try { doInjectRubyAnnotations(doc, _rubyMode); } catch(e) {}
           }
           if (_wordLensEnabled) {
-            try { doInjectWordLens(doc); } catch(e) {}
+            try {
+              doInjectWordLens(doc);
+              requestWordLensCandidates();
+            } catch(e) {}
           }
           if (_characterLensProfiles.length) {
             try {
@@ -2863,7 +2866,7 @@ html, body {
           tapState = null;
           return;
         }
-        if (doc.__readany_selection_interaction) {
+        if (hasActiveSelectionInteraction(doc)) {
           tapState = null;
           return;
         }
@@ -2892,7 +2895,7 @@ html, body {
           tapState = null;
           return;
         }
-        if (doc.__readany_selection_interaction) {
+        if (hasActiveSelectionInteraction(doc)) {
           tapState = null;
           return;
         }
@@ -2923,7 +2926,7 @@ html, body {
           tapState = null;
           return;
         }
-        if (doc.__readany_selection_interaction) {
+        if (hasActiveSelectionInteraction(doc)) {
           tapState = null;
           return;
         }
@@ -2959,7 +2962,11 @@ html, body {
         hideFootnoteTip();
 
         const sel = doc.getSelection();
-        if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
+        if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
+          try { sel.removeAllRanges(); } catch (err) { /* no-op */ }
+          doc.__readany_selection_interaction = false;
+          postToRN('selectionCleared', {});
+        }
 
         let viewW;
         try { viewW = window.top.innerWidth || window.innerWidth; } catch { viewW = window.innerWidth; }
@@ -3136,14 +3143,7 @@ html, body {
       let selTimer = null;
       let iosHackPending = false;
       let selectionClearTimer = null;
-      const isIOSLike = (() => {
-        try {
-          return /iPad|iPhone|iPod/.test(navigator.userAgent) ||
-            (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-        } catch {
-          return false;
-        }
-      })();
+      const isIOSLike = isIOSSelectionGuardPlatform();
 
       function markSelectionInteraction(active) {
         doc.__readany_selection_interaction = !!active;
@@ -3228,7 +3228,9 @@ html, body {
       // iOS may emit one synthetic tap 100-200ms after the selection handle is
       // released. Consume only that one trailing tap; later user taps remain
       // available for immediate page navigation.
-      armSelectionTapGuardForDocument(doc);
+      if (isIOSSelectionGuardPlatform()) {
+        armSelectionTapGuardForDocument(doc);
+      }
 
       const rect = range.getBoundingClientRect();
       const rects = Array.from(range.getClientRects()).filter(r => r.width > 0 && r.height > 0);
@@ -3298,6 +3300,25 @@ html, body {
     function armSelectionTapGuardForDocument(doc) {
       doc.__readany_selection_tap_guard_until = Date.now() + 350;
       doc.__readany_selection_tap_guard_consumed = false;
+    }
+
+    function isIOSSelectionGuardPlatform() {
+      try {
+        return /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+          (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      } catch (err) {
+        return false;
+      }
+    }
+
+    function hasActiveSelectionInteraction(doc) {
+      if (!doc.__readany_selection_interaction) return false;
+      const selection = doc.getSelection();
+      if (!selection || selection.isCollapsed || !selection.toString().trim()) {
+        doc.__readany_selection_interaction = false;
+        return false;
+      }
+      return true;
     }
 
     // ─── TOC conversion ───
@@ -4651,6 +4672,22 @@ html, body {
     window.doApplyChapterTranslationVisibility = function (originalVisible, translationVisible) {
       applyChapterTranslationVisibility(originalVisible, translationVisible);
     };
+    window.doClearSelection = function () {
+      try {
+        const contents = view && view.renderer && view.renderer.getContents
+          ? view.renderer.getContents()
+          : [];
+        contents.forEach(function (entry) {
+          const doc = entry && entry.doc;
+          if (!doc) return;
+          const sel = doc.getSelection && doc.getSelection();
+          if (sel && sel.removeAllRanges) sel.removeAllRanges();
+          doc.__readany_selection_interaction = false;
+          doc.__readany_selection_tap_guard_until = 0;
+          doc.__readany_selection_tap_guard_consumed = true;
+        });
+      } catch (err) { /* no-op */ }
+    };
 
     // ─── Polyfills ───
     Object.groupBy ??= function (iterable, fn) {
@@ -5472,6 +5509,11 @@ html, body {
     var WORD_LENS_STYLE_ID = 'readany-word-lens-style';
     var WORD_LENS_CLASS = 'readany-word-lens';
     var _wordLensGlossary = {};
+    var _wordLensQueried = {};
+    var _wordLensQueued = {};
+    var _wordLensBatchWords = [];
+    var _wordLensBatchRequestId = null;
+    var _wordLensBatchSeq = 0;
     var _wordLensLevel = 'B1';
     var _wordLensEnabled = false;
     var _lastWordLensLookupAt = 0;
@@ -5537,6 +5579,86 @@ html, body {
       }
       return null;
     }
+
+    function wordLensCollectCandidates() {
+      var candidates = [];
+      var maxBatch = 2000;
+      var minLatin = wordLensMinLatin(_wordLensLevel);
+      var minCjk = wordLensMinCjk(_wordLensLevel);
+      var docs = getLoadedLensDocs();
+      for (var di = 0; di < docs.length && candidates.length < maxBatch; di++) {
+        var doc = docs[di];
+        if (!doc || !doc.body) continue;
+        var walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, null);
+        var current;
+        while ((current = walker.nextNode()) && candidates.length < maxBatch) {
+          var value = current.nodeValue || '';
+          if (!value.trim()) continue;
+          var parent = current.parentElement;
+          if (!parent || (parent.closest && parent.closest('ruby, rt, rp, script, style, .readany-translation, .' + WORD_LENS_CLASS + ', .' + CHARACTER_LENS_CLASS))) continue;
+          var latinRegex = /[A-Za-z][A-Za-z'’-]*/g;
+          var match;
+          while ((match = latinRegex.exec(value)) && candidates.length < maxBatch) {
+            var latin = match[0].toLowerCase();
+            if (latin.length >= minLatin && !_wordLensQueried[latin] && !_wordLensQueued[latin]) {
+              _wordLensQueued[latin] = true;
+              candidates.push(latin);
+            }
+          }
+          for (var i = 0; i < value.length && candidates.length < maxBatch; i++) {
+            if (!/[\u3400-\u9fff]/.test(value.charAt(i))) continue;
+            for (var len = 8; len >= minCjk && i + len <= value.length && candidates.length < maxBatch; len--) {
+              var candidate = value.slice(i, i + len);
+              if (!/^[\u3400-\u9fff]+$/.test(candidate)) continue;
+              if (!_wordLensQueried[candidate] && !_wordLensQueued[candidate]) {
+                _wordLensQueued[candidate] = true;
+                candidates.push(candidate);
+              }
+            }
+          }
+        }
+      }
+      return candidates;
+    }
+
+    function requestWordLensCandidates() {
+      if (!_wordLensEnabled || _wordLensBatchRequestId || candidatesInFlight()) return;
+      var candidates = wordLensCollectCandidates();
+      if (!candidates.length) return;
+      _wordLensBatchWords = candidates;
+      _wordLensBatchSeq++;
+      _wordLensBatchRequestId = 'word-lens-' + _wordLensBatchSeq;
+      postToRN('wordLensLookupBatch', {
+        requestId: _wordLensBatchRequestId,
+        words: candidates,
+      });
+    }
+
+    function candidatesInFlight() {
+      return _wordLensBatchRequestId !== null;
+    }
+
+    window.resolveWordLensLookupBatch = function(requestId, result) {
+      if (!_wordLensEnabled || requestId !== _wordLensBatchRequestId) return;
+      var resolved = result && typeof result === 'object' ? result : {};
+      for (var i = 0; i < _wordLensBatchWords.length; i++) {
+        var word = _wordLensBatchWords[i];
+        _wordLensQueried[word] = true;
+        delete _wordLensQueued[word];
+        var item = resolved[word];
+        if (item && typeof item === 'object' && item.gloss) {
+          _wordLensGlossary[word] = String(item.gloss);
+        }
+      }
+      _wordLensBatchWords = [];
+      _wordLensBatchRequestId = null;
+      var docs = getLoadedLensDocs();
+      for (var di = 0; di < docs.length; di++) {
+        try { doInjectWordLens(docs[di]); } catch(e) {}
+      }
+      if (candidatesInFlight()) return;
+      requestWordLensCandidates();
+    };
 
     function wordLensScan(text, maxTokens) {
       var tokens = [];
@@ -5713,6 +5835,8 @@ html, body {
       try {
         var parsed = typeof glossaryJson === 'string' ? JSON.parse(glossaryJson) : glossaryJson;
         _wordLensGlossary = parsed && typeof parsed === 'object' ? parsed : {};
+        _wordLensQueried = {};
+        _wordLensQueued = {};
         _wordLensLevel = level || 'B1';
         _wordLensEnabled = Object.keys(_wordLensGlossary).length > 0;
         var docs = getLoadedLensDocs();
@@ -5723,9 +5847,28 @@ html, body {
       } catch(e) { console.error('[WordLens] Failed to set glossary:', e); }
     };
 
+    window.setWordLensEnabled = function(level) {
+      _wordLensGlossary = {};
+      _wordLensQueried = {};
+      _wordLensQueued = {};
+      _wordLensBatchWords = [];
+      _wordLensBatchRequestId = null;
+      _wordLensLevel = level || 'B1';
+      _wordLensEnabled = true;
+      var docs = getLoadedLensDocs();
+      for (var i = 0; i < docs.length; i++) {
+        try { doInjectWordLens(docs[i]); } catch(e) {}
+      }
+      requestWordLensCandidates();
+    };
+
     window.removeWordLens = function() {
       _wordLensEnabled = false;
       _wordLensGlossary = {};
+      _wordLensQueried = {};
+      _wordLensQueued = {};
+      _wordLensBatchWords = [];
+      _wordLensBatchRequestId = null;
       var docs = getLoadedLensDocs();
       for (var i = 0; i < docs.length; i++) wordLensRemove(docs[i]);
     };

@@ -186,6 +186,24 @@ describe("character lens knowledge model", () => {
     expect(profiles.every((profile) => profile.appearances.length === 1)).toBe(true);
   });
 
+  it("falls back to the first appearance quote when a persona has no identity claim", () => {
+    const first = anchor(0, 0, 0, 3, "Ann arrived at the station.");
+    const knowledge = addRecords(createCharacterLensKnowledge(BOOK_ID, BOOK_VERSION), {
+      personas: [persona("persona-a", "Ann", first)],
+      mentions: [mention("mention-a", "Ann", first, "resolution-a")],
+      resolutions: [resolution("resolution-a", "mention-a", "confirmed", first, "persona-a")],
+    });
+
+    const profiles = buildVisibleCharacterLensProfiles(knowledge, {
+      bookVersion: BOOK_VERSION,
+      sectionIndex: 0,
+      blockIndex: 0,
+    });
+
+    expect(profiles[0]?.identity).toContain("首次出场");
+    expect(profiles[0]?.identity).toContain("Ann arrived at the station.");
+  });
+
   it("does not leak future analyses after reading only chapter 1", () => {
     const first = anchor(0, 0, 0, 3, "Ann");
     const future = anchor(4, 0, 0, 3, "Ben");

@@ -754,6 +754,10 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
     `);
   }, []);
 
+  const clearSelection = useCallback(() => {
+    inject("window.doClearSelection && window.doClearSelection()");
+  }, [inject]);
+
   const setWordLensEnabled = useCallback((level: string) => {
     webViewRef.current?.injectJavaScript(`
       (function() {
@@ -1163,6 +1167,7 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
       setWordLensGlossary,
       setWordLensEnabled,
       removeWordLens,
+      clearSelection,
       setCharacterLensProfiles,
       removeCharacterLens,
       getSectionTexts,
@@ -1205,6 +1210,7 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
       setWordLensGlossary,
       setWordLensEnabled,
       removeWordLens,
+      clearSelection,
       setCharacterLensProfiles,
       removeCharacterLens,
       getSectionTexts,

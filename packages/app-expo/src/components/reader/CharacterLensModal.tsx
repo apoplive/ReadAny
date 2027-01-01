@@ -132,7 +132,9 @@ export function CharacterLensModal({
             details.relationClues.length > 0 ||
             details.historyClues.length > 0) ? (
             <View style={styles.details}>
-              {(details.aliases.length > 0 || details.identityClues.length > 0) && (
+              {(details.aliases.length > 0 ||
+                details.identityClues.length > 0 ||
+                !!profile?.identity) && (
                 <View style={styles.group}>
                   <Text style={[styles.groupTitle, { color: colors.mutedForeground }]}>
                     {t("characterLens.identityAndAliases", "身份与别名")}
@@ -142,7 +144,15 @@ export function CharacterLensModal({
                       {details.aliases.join(" · ")}
                     </Text>
                   ) : null}
-                  {clueList(details.identityClues)}
+                  {details.identityClues.length > 0
+                    ? clueList(details.identityClues)
+                    : profile?.identity
+                      ? (
+                          <Text style={[styles.identity, { color: colors.foreground }]}>
+                            {profile.identity}
+                          </Text>
+                        )
+                      : null}
                 </View>
               )}
               {details.relationClues.length > 0 ? (
@@ -166,7 +176,7 @@ export function CharacterLensModal({
             </View>
           ) : (
             <Text style={[styles.identity, { color: colors.foreground }]}>
-              {profile?.identity || t("characterLens.noIdentity", "AI 尚未生成身份说明")}
+              {profile?.identity || t("characterLens.noIdentity", "暂无身份说明")}
             </Text>
           )}
           <Text style={[styles.sectionTitle, { color: colors.mutedForeground }]}>

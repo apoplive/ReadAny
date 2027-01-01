@@ -153,7 +153,9 @@ export function CharacterLensPopover({
           </summary>
           {details && hasDetails ? (
             <div className="mt-3 space-y-3">
-              {(details.aliases.length > 0 || details.identityClues.length > 0) && (
+              {(details.aliases.length > 0 ||
+                details.identityClues.length > 0 ||
+                !!profile.identity) && (
                 <div>
                   <div className="mb-1.5 text-[11px] font-medium text-muted-foreground">
                     {t("characterLens.identityAndAliases", "身份与别名")}
@@ -163,7 +165,13 @@ export function CharacterLensPopover({
                       {details.aliases.join(" · ")}
                     </p>
                   )}
-                  <ClueRows clues={details.identityClues} />
+                  {details.identityClues.length > 0 ? (
+                    <ClueRows clues={details.identityClues} />
+                  ) : profile.identity ? (
+                    <p className="whitespace-pre-wrap text-xs leading-5 text-foreground">
+                      {profile.identity}
+                    </p>
+                  ) : null}
                 </div>
               )}
               {details.relationClues.length > 0 && (
@@ -187,7 +195,7 @@ export function CharacterLensPopover({
             </div>
           ) : (
             <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-foreground">
-              {profile.identity || t("characterLens.noIdentity", "AI 尚未生成身份说明")}
+              {profile.identity || t("characterLens.noIdentity", "暂无身份说明")}
             </p>
           )}
           <div className="mt-4 border-t border-border/70 pt-3">

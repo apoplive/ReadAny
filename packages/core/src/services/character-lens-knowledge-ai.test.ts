@@ -159,4 +159,28 @@ describe("character response compatibility", () => {
     expect(batch.personas[0]?.displayName).toBe("切尔维亚科夫");
     expect(batch.mentions[0]?.text).toBe("切尔维亚科夫");
   });
+
+  it("turns a compatibility persona identity field into an identity claim", async () => {
+    invokeMock.mockResolvedValue({
+      content: JSON.stringify([{ name: "伊凡", identity: "庶务官" }]),
+    });
+
+    const batch = await analyzeCharacterKnowledgeWithAI({
+      aiConfig: {} as unknown as AIConfig,
+      bookId: "book",
+      bookVersion: "version-1",
+      sectionIndex: 4,
+      chapterTitle: "小职员之死",
+      chapterText: "庶务官伊凡坐在剧院里。",
+    });
+
+    expect(batch.claims).toContainEqual(
+      expect.objectContaining({
+        subjectPersonaId: batch.personas[0]?.id,
+        kind: "identity",
+        text: "庶务官",
+        sourceType: "narrator",
+      }),
+    );
+  });
 });

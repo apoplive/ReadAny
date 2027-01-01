@@ -331,6 +331,12 @@ function normalizeBatch(
   const rawPersonaMap = new Map<string, CharacterPersona>();
   const rawPersonaIds = new Map<string, string>();
   const rawPersonaRecords = arrayValue(raw.personas).map(recordValue);
+  const inlineIdentities: Array<{
+    personaId: string;
+    text: string;
+    quote: string;
+    anchor: CharacterAnchor;
+  }> = [];
 
   const directNameAnchor = (displayName: string): CharacterAnchor | null =>
     resolveQuoteAnchor(
@@ -403,6 +409,12 @@ function normalizeBatch(
       updatedAt: now,
       origin: "auto",
     });
+    const identityText = stringValue(
+      rawPersona.identity ?? rawPersona.description ?? rawPersona.role ?? rawPersona["身份"],
+    );
+    if (identityText) {
+      inlineIdentities.push({ personaId: id, text: identityText, quote, anchor });
+    }
   }
 
   const resolvePersonaId = (rawId: string): string | undefined => {
@@ -589,6 +601,40 @@ function normalizeBatch(
     });
   }
 
+  const personasWithIdentityClaims = new Set(
+    claims
+      .filter(
+        (claim) =>
+          claim.subjectPersonaId &&
+          (claim.kind === "identity" ||
+            claim.kind === "self-identification" ||
+            claim.kind === "correction"),
+      )
+      .map((claim) => claim.subjectPersonaId as string),
+  );
+  for (const inlineIdentity of inlineIdentities) {
+    if (personasWithIdentityClaims.has(inlineIdentity.personaId)) continue;
+    const supportedByText = input.chapterText.includes(inlineIdentity.text);
+    claims.push({
+      id: createCharacterEntityId(
+        "claim",
+        input.bookVersion,
+        `${input.sectionIndex}`,
+        `${inlineIdentity.anchor.startOffset}`,
+        inlineIdentity.text,
+      ),
+      subjectPersonaId: inlineIdentity.personaId,
+      kind: "identity",
+      text: inlineIdentity.text,
+      sourceType: supportedByText ? "narrator" : "unknown",
+      evidence: { quote: inlineIdentity.quote, anchor: inlineIdentity.anchor },
+      unlockedAt: anchorUnlock(inlineIdentity.anchor),
+      updatedAt: now,
+      origin: "auto",
+    });
+    personasWithIdentityClaims.add(inlineIdentity.personaId);
+  }
+
   const rawScenes = arrayValue(raw.scenes).map(recordValue);
   const rawSceneToId = new Map<string, string>();
   const scenes: CharacterScene[] = [];
@@ -749,6 +795,7 @@ export async function analyzeCharacterKnowledgeWithAI(
     "The chapter may be split into chunks. Analyze only chapterText in the current payload.",
     "All quotes must be exact substrings from chapterText in the current payload. Omit anything you cannot quote.",
     "Reuse an id from knownPersonas when referring to an already-known character; create a new persona only when needed.",
+    "For every new persona, always include at least one claim with kind=identity describing their role or identity from this chapter, backed by an exact quote. If the chapter gives no identity information, omit the claim instead of inventing one.",
     "Separate narrator facts, character testimony, documents, and opinions. Conflicting claims must both be kept.",
     "Return only compact JSON with keys: scenes, personas, mentions, resolutions, claims, events.",
     "persona: {id?, displayName, firstQuote, firstOccurrence?}",

@@ -345,6 +345,7 @@ export function ReaderScreen({ route, navigation }: Props) {
     }) => void;
     removeAnnotation: (annotation: { value: string; type?: string }) => void;
     setTTSHighlight: (cfi: string | null, color?: string, force?: boolean) => void;
+    clearSelection: () => void;
   } | null>(null);
 
   // Chapter translation state
@@ -656,6 +657,7 @@ export function ReaderScreen({ route, navigation }: Props) {
       const query = text.trim();
       if (!query) return;
       setSelection(null);
+      bridgeRef.current?.clearSelection?.();
       setDictionaryLookup({ query, result: null, loading: true });
       try {
         const result = await lookupDictionary(query);
@@ -990,7 +992,8 @@ export function ReaderScreen({ route, navigation }: Props) {
       sendEvent({ type: "activity" });
       if (selection) {
         setSelection(null);
-        return;
+        readingContextService.clearSelection();
+        bridgeRef.current?.clearSelection();
       }
       toggleControls();
     },
@@ -1460,6 +1463,7 @@ export function ReaderScreen({ route, navigation }: Props) {
           color,
           note: existingHighlight.note,
         });
+        bridge.clearSelection();
         setSelection(null);
         return;
       }
@@ -1476,6 +1480,7 @@ export function ReaderScreen({ route, navigation }: Props) {
       };
       addHighlight(highlight);
       bridge.addAnnotation({ value: selection.cfi, type: "highlight", color });
+      bridge.clearSelection();
       setSelection(null);
     },
     [
@@ -1493,7 +1498,9 @@ export function ReaderScreen({ route, navigation }: Props) {
 
   const handleDismissSelection = useCallback(() => {
     setSelection(null);
-  }, []);
+    readingContextService.clearSelection();
+    bridge.clearSelection();
+  }, [bridge]);
 
   const handleSaveStylusAnnotation = useCallback(
     (comment: string, imageBase64: string) => {
@@ -2084,6 +2091,7 @@ export function ReaderScreen({ route, navigation }: Props) {
           onDismiss={handleDismissSelection}
           onCopy={() => {
             setSelection(null);
+            bridge.clearSelection();
           }}
           onSpeak={(text, cfi) => {
             tts.startSelectionTTS(text, cfi);
@@ -2158,6 +2166,8 @@ export function ReaderScreen({ route, navigation }: Props) {
           onTranslate={(text) => {
             setShowTranslation(true);
             setTranslationText(text);
+            bridge.clearSelection();
+            setSelection(null);
           }}
           onDictionary={(text) => {
             void handleDictionaryLookup(text);

@@ -2691,7 +2691,7 @@ html, body {
           tapState = null;
           return;
         }
-        if (doc.__readany_selection_interaction) {
+        if (hasActiveSelectionInteraction(doc)) {
           tapState = null;
           return;
         }
@@ -2720,7 +2720,7 @@ html, body {
           tapState = null;
           return;
         }
-        if (doc.__readany_selection_interaction) {
+        if (hasActiveSelectionInteraction(doc)) {
           tapState = null;
           return;
         }
@@ -2751,7 +2751,7 @@ html, body {
           tapState = null;
           return;
         }
-        if (doc.__readany_selection_interaction) {
+        if (hasActiveSelectionInteraction(doc)) {
           tapState = null;
           return;
         }
@@ -2787,7 +2787,11 @@ html, body {
         hideFootnoteTip();
 
         const sel = doc.getSelection();
-        if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
+        if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
+          try { sel.removeAllRanges(); } catch (err) { /* no-op */ }
+          doc.__readany_selection_interaction = false;
+          postToRN('selectionCleared', {});
+        }
 
         let viewW;
         try { viewW = window.top.innerWidth || window.innerWidth; } catch { viewW = window.innerWidth; }
@@ -2964,14 +2968,7 @@ html, body {
       let selTimer = null;
       let iosHackPending = false;
       let selectionClearTimer = null;
-      const isIOSLike = (() => {
-        try {
-          return /iPad|iPhone|iPod/.test(navigator.userAgent) ||
-            (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-        } catch {
-          return false;
-        }
-      })();
+      const isIOSLike = isIOSSelectionGuardPlatform();
 
       function markSelectionInteraction(active) {
         doc.__readany_selection_interaction = !!active;
@@ -3056,7 +3053,9 @@ html, body {
       // iOS may emit one synthetic tap 100-200ms after the selection handle is
       // released. Consume only that one trailing tap; later user taps remain
       // available for immediate page navigation.
-      armSelectionTapGuardForDocument(doc);
+      if (isIOSSelectionGuardPlatform()) {
+        armSelectionTapGuardForDocument(doc);
+      }
 
       const rect = range.getBoundingClientRect();
       const rects = Array.from(range.getClientRects()).filter(r => r.width > 0 && r.height > 0);
@@ -3126,6 +3125,25 @@ html, body {
     function armSelectionTapGuardForDocument(doc) {
       doc.__readany_selection_tap_guard_until = Date.now() + 350;
       doc.__readany_selection_tap_guard_consumed = false;
+    }
+
+    function isIOSSelectionGuardPlatform() {
+      try {
+        return /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+          (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      } catch (err) {
+        return false;
+      }
+    }
+
+    function hasActiveSelectionInteraction(doc) {
+      if (!doc.__readany_selection_interaction) return false;
+      const selection = doc.getSelection();
+      if (!selection || selection.isCollapsed || !selection.toString().trim()) {
+        doc.__readany_selection_interaction = false;
+        return false;
+      }
+      return true;
     }
 
     // ─── TOC conversion ───
@@ -4478,6 +4496,22 @@ html, body {
     };
     window.doApplyChapterTranslationVisibility = function (originalVisible, translationVisible) {
       applyChapterTranslationVisibility(originalVisible, translationVisible);
+    };
+    window.doClearSelection = function () {
+      try {
+        const contents = view && view.renderer && view.renderer.getContents
+          ? view.renderer.getContents()
+          : [];
+        contents.forEach(function (entry) {
+          const doc = entry && entry.doc;
+          if (!doc) return;
+          const sel = doc.getSelection && doc.getSelection();
+          if (sel && sel.removeAllRanges) sel.removeAllRanges();
+          doc.__readany_selection_interaction = false;
+          doc.__readany_selection_tap_guard_until = 0;
+          doc.__readany_selection_tap_guard_consumed = true;
+        });
+      } catch (err) { /* no-op */ }
     };
 
     // ─── Polyfills ───

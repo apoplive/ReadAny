@@ -110,7 +110,15 @@ function buildPersonaIdentity(
           claim.kind === "correction"),
     )
     .sort((left, right) => left.updatedAt - right.updatedAt);
-  if (!relevant.length) return "";
+  if (!relevant.length) {
+    const excerpt = (
+      persona.firstEvidence.anchor.excerpt ||
+      persona.firstEvidence.quote ||
+      ""
+    ).trim();
+    if (!excerpt) return "";
+    return `首次出场：${excerpt.length > 120 ? `${excerpt.slice(0, 120)}…` : excerpt}`;
+  }
   return relevant
     .map((claim) => {
       if (claim.sourceType === "narrator") return claim.text;
