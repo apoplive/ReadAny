@@ -531,6 +531,20 @@ class StreamingDictionaryPackParser {
   }
 }
 
+async function localDictionaryPackExists(path: string): Promise<boolean> {
+  const platform = getPlatformService();
+  try {
+    if (platform.exists) return await platform.exists(path);
+    if (platform.getFileSize) {
+      const size = await platform.getFileSize(path);
+      return Number.isFinite(size) && size > 0;
+    }
+  } catch {
+    return false;
+  }
+  return true;
+}
+
 async function readDictionaryPackFile(path: string, expectedId: string): Promise<DictionaryPack> {
   const platform = getPlatformService();
   if (platform.readTextFileChunks) {
@@ -544,7 +558,14 @@ async function readDictionaryPackFile(path: string, expectedId: string): Promise
 export async function syncDictionaryPacks(
   backend: ISyncBackend,
   options: DictionarySyncOptions = {},
-): Promise<{ uploaded: number; downloaded: number; skipped: number; failed: number }> {
+): Promise<{
+  uploaded: number;
+  downloaded: number;
+  skipped: number;
+  failed: number;
+  uploadFailed: number;
+  downloadFailed: number;
+}> {
   const platform = getPlatformService();
   const directory = await getDictionaryDir();
   let ignoredOversized = new Map<string, number>();
@@ -572,15 +593,24 @@ export async function syncDictionaryPacks(
   );
   let uploaded = 0;
   let downloaded = 0;
-  const skipped = 0;
-  let failed = 0;
+  let skipped = 0;
+  let uploadFailed = 0;
+  let downloadFailed = 0;
   let ignoredStateChanged = false;
 
   if (!options.receiveOnly) {
-    for (const dictionary of useDictionaryStore.getState().dictionaries) {
+    const localDictionaries = [...useDictionaryStore.getState().dictionaries];
+    for (const dictionary of localDictionaries) {
       if (remoteIds.has(dictionary.id)) continue;
       try {
         const localPath = await platform.joinPath(directory, `${dictionary.id}.json`);
+        if (!(await localDictionaryPackExists(localPath))) {
+          // Metadata without a backing pack file cannot be uploaded. Drop the
+          // stale entry instead of retrying the same missing file forever.
+          useDictionaryStore.getState().removeDictionary(dictionary.id);
+          skipped++;
+          continue;
+        }
         const remotePath = `${REMOTE_DICTIONARY_DIR}/${dictionary.id}.json`;
         if (backend.putFile) {
           try {
@@ -595,7 +625,7 @@ export async function syncDictionaryPacks(
         }
         uploaded++;
       } catch (error) {
-        failed++;
+        uploadFailed++;
         console.warn(`[DictionarySync] Failed to upload ${dictionary.name}:`, error);
       }
     }
@@ -603,13 +633,19 @@ export async function syncDictionaryPacks(
 
   for (const file of remoteFiles) {
     const id = file.name.replace(/\.json$/i, "");
-    if (!id || useDictionaryStore.getState().dictionaries.some((item) => item.id === id)) {
-      continue;
+    if (!id) continue;
+    const existingLocal = useDictionaryStore
+      .getState()
+      .dictionaries.some((item) => item.id === id);
+    if (existingLocal) {
+      const localPath = await platform.joinPath(directory, `${id}.json`);
+      if (await localDictionaryPackExists(localPath)) continue;
+      // Keep the metadata entry but restore the missing pack file below.
     }
     const oversizedMobilePack =
       platform.isMobile && file.size > MAX_MOBILE_DICTIONARY_PACK_BYTES;
     if (oversizedMobilePack && !backend.getFileToPath) {
-      failed++;
+      downloadFailed++;
       if (ignoredOversized.get(id) !== file.size) {
         ignoredOversized.set(id, file.size);
         ignoredStateChanged = true;
@@ -642,7 +678,7 @@ export async function syncDictionaryPacks(
       useDictionaryStore.getState().addDictionary(meta);
       downloaded++;
     } catch (error) {
-      failed++;
+      downloadFailed++;
       console.warn(`[DictionarySync] Failed to download ${file.name}:`, error);
     }
   }
@@ -657,7 +693,14 @@ export async function syncDictionaryPacks(
     }
   }
   clearLookupCache();
-  return { uploaded, downloaded, skipped, failed };
+  return {
+    uploaded,
+    downloaded,
+    skipped,
+    failed: uploadFailed + downloadFailed,
+    uploadFailed,
+    downloadFailed,
+  };
 }
 
 export async function removeInstalledDictionary(id: string): Promise<void> {

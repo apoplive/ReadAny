@@ -120,6 +120,102 @@ describe("dictionary sync", () => {
     );
   });
 
+  it("drops stale dictionary metadata whose pack file is missing locally", async () => {
+    setPlatformService({
+      platformType: "mobile",
+      isMobile: true,
+      isDesktop: false,
+      getDataDir: async () => "/data/readany",
+      joinPath: async (...parts: string[]) => parts.join("/"),
+      mkdir: async () => {},
+      exists: async () => false,
+      readFile: async () => new Uint8Array(),
+      kvGetItem: async () => null,
+      kvSetItem: async () => {},
+    } as unknown as IPlatformService);
+    const backend = {
+      type: "webdav",
+      listDir: async () => [],
+      putFile: vi.fn(async () => {}),
+    } as unknown as ISyncBackend;
+    useDictionaryStore.setState({
+      dictionaries: [
+        {
+          id: "dict-missing",
+          name: "Missing",
+          format: "json",
+          entryCount: 1,
+          sourceFiles: [],
+          importedAt: 1,
+        },
+      ],
+    });
+
+    const result = await syncDictionaryPacks(backend);
+
+    expect(result.uploadFailed).toBe(0);
+    expect(result.skipped).toBe(1);
+    expect(result.uploaded).toBe(0);
+    expect(useDictionaryStore.getState().dictionaries).toHaveLength(0);
+  });
+
+  it("restores a missing local pack file even when metadata already exists", async () => {
+    const files = new Map<string, string>();
+    setPlatformService({
+      platformType: "desktop",
+      isMobile: false,
+      isDesktop: true,
+      getDataDir: async () => "/data/readany",
+      joinPath: async (...parts: string[]) => parts.join("/"),
+      mkdir: async () => {},
+      exists: async (path: string) => files.has(path),
+      writeFile: async (path: string, data: Uint8Array) => {
+        files.set(path, new TextDecoder().decode(data));
+      },
+      kvGetItem: async () => null,
+      kvSetItem: async () => {},
+    } as unknown as IPlatformService);
+    const pack = {
+      id: "dict-missing",
+      name: "Missing",
+      format: "json",
+      entryCount: 1,
+      importedAt: 1,
+      entries: [{ word: "test", definition: "测试" }],
+    };
+    const backend = {
+      type: "webdav",
+      listDir: async () => [
+        {
+          name: "dict-missing.json",
+          path: "/readany/sync/dictionaries/dict-missing.json",
+          size: 100,
+          lastModified: 0,
+          isDirectory: false,
+        },
+      ],
+      get: vi.fn(async () => new TextEncoder().encode(JSON.stringify(pack))),
+    } as unknown as ISyncBackend;
+    useDictionaryStore.setState({
+      dictionaries: [
+        {
+          id: "dict-missing",
+          name: "Missing",
+          format: "json",
+          entryCount: 1,
+          sourceFiles: [],
+          importedAt: 1,
+        },
+      ],
+    });
+
+    const result = await syncDictionaryPacks(backend);
+
+    expect(result.downloaded).toBe(1);
+    expect(result.downloadFailed).toBe(0);
+    expect(files.has("/data/readany/dictionaries/dict-missing.json")).toBe(true);
+  });
+
   it("loads and looks up a dictionary with more entries than the argument limit", async () => {
     const files = new Map<string, string>();
     setPlatformService({

@@ -1088,11 +1088,13 @@ export async function runPerBookSync(
       });
       filesUploaded += dictionaryResult.uploaded;
       filesDownloaded += dictionaryResult.downloaded;
-      filesUploadFailed += dictionaryResult.failed;
+      filesUploadFailed += dictionaryResult.uploadFailed;
+      filesDownloadFailed += dictionaryResult.downloadFailed;
       console.log(
         `[PerBookSync] Dictionaries: uploaded=${dictionaryResult.uploaded}, ` +
           `downloaded=${dictionaryResult.downloaded}, skipped=${dictionaryResult.skipped}, ` +
-          `failed=${dictionaryResult.failed}`,
+          `uploadFailed=${dictionaryResult.uploadFailed}, ` +
+          `downloadFailed=${dictionaryResult.downloadFailed}`,
       );
     } catch (e) {
       console.warn("[PerBookSync] Dictionary sync failed (non-fatal):", e);
