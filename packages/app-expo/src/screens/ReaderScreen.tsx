@@ -409,6 +409,38 @@ export function ReaderScreen({ route, navigation }: Props) {
     selectedCharacterMentionId,
     selectedCharacterPersonaId,
   ]);
+  const selectedCharacterProfile = useMemo<CharacterLensProfile | null>(() => {
+    if (!selectedCharacterName && !selectedCharacterPersonaId) return null;
+    const profiles = characterKnowledge
+      ? useCharacterLensStore
+          .getState()
+          .getVisibleProfiles(
+            bookId,
+            characterCardPosition,
+            (sectionIndex) =>
+              sectionIndex === currentSectionIndex ? currentChapter : `第 ${sectionIndex + 1} 章`,
+          )
+      : characterProfiles;
+    const byPersona = selectedCharacterPersonaId
+      ? profiles.find((profile) => profile.personaId === selectedCharacterPersonaId)
+      : undefined;
+    if (byPersona) return byPersona;
+    return selectedCharacterName
+      ? (profiles.find(
+          (profile) =>
+            profile.name.toLocaleLowerCase() === selectedCharacterName.toLocaleLowerCase(),
+        ) ?? null)
+      : null;
+  }, [
+    characterKnowledge,
+    characterProfiles,
+    characterCardPosition,
+    bookId,
+    currentSectionIndex,
+    currentChapter,
+    selectedCharacterName,
+    selectedCharacterPersonaId,
+  ]);
   const currentCharacterSectionScanned = useCharacterLensStore((state) =>
     Boolean(state.books[bookId]?.scannedSections[String(currentSectionIndex)]),
   );
@@ -2208,23 +2240,16 @@ export function ReaderScreen({ route, navigation }: Props) {
         summary={selectedCharacterSummary}
         details={selectedCharacterDetails}
         profile={
-          selectedCharacterPersonaId
-            ? (characterProfiles.find(
-                (profile) => profile.personaId === selectedCharacterPersonaId,
-              ) ?? null)
-            : selectedCharacterName
-              ? (characterProfiles.find(
-                  (profile) =>
-                    profile.name.toLocaleLowerCase() === selectedCharacterName.toLocaleLowerCase(),
-                ) ??
-                ({
-                  name: selectedCharacterName,
-                  aliases: [],
-                  identity: "",
-                  appearances: [],
-                  updatedAt: 0,
-                } satisfies CharacterLensProfile))
-              : null
+          selectedCharacterProfile ??
+          (selectedCharacterName
+            ? ({
+                name: selectedCharacterName,
+                aliases: [],
+                identity: "",
+                appearances: [],
+                updatedAt: 0,
+              } satisfies CharacterLensProfile)
+            : null)
         }
         onClose={() => {
           setSelectedCharacterName(null);

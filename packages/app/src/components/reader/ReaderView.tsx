@@ -629,6 +629,14 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
     }),
     [characterBookVersion, currentChapterCompleted, currentSectionIndex, currentTextOffset],
   );
+  const characterCardPosition = useMemo<CharacterReadingPosition>(
+    () => ({
+      ...characterReadingPosition,
+      textOffset: undefined,
+      chapterCompleted: true,
+    }),
+    [characterReadingPosition],
+  );
   const characterProfiles = useMemo(() => {
     if (characterKnowledge) {
       return buildVisibleCharacterLensProfiles(
@@ -645,6 +653,25 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
     characterKnowledge,
     characterProfilesRecord,
     characterReadingPosition,
+    currentSectionIndex,
+    readerTab?.chapterTitle,
+  ]);
+  const characterCardProfiles = useMemo(() => {
+    if (characterKnowledge) {
+      return buildVisibleCharacterLensProfiles(
+        characterKnowledge,
+        characterCardPosition,
+        (sectionIndex) =>
+          sectionIndex === currentSectionIndex
+            ? readerTab?.chapterTitle || `第 ${sectionIndex + 1} 章`
+            : `第 ${sectionIndex + 1} 章`,
+      );
+    }
+    return Object.values(characterProfilesRecord ?? {});
+  }, [
+    characterKnowledge,
+    characterCardPosition,
+    characterProfilesRecord,
     currentSectionIndex,
     readerTab?.chapterTitle,
   ]);
@@ -918,39 +945,41 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   const [selectedCharacterAnchor, setSelectedCharacterAnchor] = useState<DictionaryAnchor | null>(
     null,
   );
-  const selectedCharacterProfile = selectedCharacterPersonaId
-    ? characterProfiles.find((profile) => profile.personaId === selectedCharacterPersonaId)
-    : selectedCharacterName
-      ? characterProfiles.find(
+  const selectedCharacterProfile =
+    (selectedCharacterPersonaId
+      ? characterCardProfiles.find((profile) => profile.personaId === selectedCharacterPersonaId)
+      : undefined) ??
+    (selectedCharacterName
+      ? characterCardProfiles.find(
           (profile) =>
             profile.name.toLocaleLowerCase() === selectedCharacterName.toLocaleLowerCase(),
         )
-      : undefined;
+      : undefined);
   const selectedCharacterSummary = useMemo(() => {
     if (!characterKnowledge) return undefined;
     return (
-      getCharacterLensCardSummary(characterKnowledge, characterReadingPosition, {
+      getCharacterLensCardSummary(characterKnowledge, characterCardPosition, {
         mentionId: selectedCharacterMentionId ?? undefined,
         personaId: selectedCharacterPersonaId ?? undefined,
       }) ?? undefined
     );
   }, [
     characterKnowledge,
-    characterReadingPosition,
+    characterCardPosition,
     selectedCharacterMentionId,
     selectedCharacterPersonaId,
   ]);
   const selectedCharacterDetails = useMemo<CharacterLensCardDetails | undefined>(() => {
     if (!characterKnowledge) return undefined;
     return (
-      getCharacterLensCardDetails(characterKnowledge, characterReadingPosition, {
+      getCharacterLensCardDetails(characterKnowledge, characterCardPosition, {
         mentionId: selectedCharacterMentionId ?? undefined,
         personaId: selectedCharacterPersonaId ?? undefined,
       }) ?? undefined
     );
   }, [
     characterKnowledge,
-    characterReadingPosition,
+    characterCardPosition,
     selectedCharacterMentionId,
     selectedCharacterPersonaId,
   ]);

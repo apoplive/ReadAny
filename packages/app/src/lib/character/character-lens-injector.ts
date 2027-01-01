@@ -242,9 +242,10 @@ export async function injectCharacterMentionAnnotationsAsync(
   annotations: CharacterLensMentionAnnotation[],
   maxAnnotations = 300,
   shouldCancel: () => boolean = () => false,
+  profiles: CharacterLensProfile[] = [],
 ): Promise<number> {
   removeCharacterLensAnnotations(doc);
-  if (!doc.body || !annotations.length || maxAnnotations <= 0) return 0;
+  if (!doc.body || (!annotations.length && !profiles.length) || maxAnnotations <= 0) return 0;
   installStyle(doc);
 
   const sorted = [...annotations]
@@ -254,7 +255,23 @@ export async function injectCharacterMentionAnnotationsAsync(
     )
     .sort((left, right) => left.startOffset - right.startOffset)
     .slice(0, maxAnnotations);
-  if (!sorted.length) return 0;
+
+  const termsByNormalized = new Map<string, { value: string; profiles: Map<string, CharacterLensProfile> }>();
+  for (const profile of profiles) {
+    for (const value of getCharacterNameTerms(profile)) {
+      const normalized = value.toLocaleLowerCase();
+      const entry = termsByNormalized.get(normalized) ?? { value, profiles: new Map() };
+      entry.profiles.set(profile.personaId || profile.name.toLocaleLowerCase(), profile);
+      termsByNormalized.set(normalized, entry);
+    }
+  }
+  const safeTerms = Array.from(termsByNormalized.values())
+    .filter((entry) => entry.profiles.size === 1)
+    .map((entry) => ({
+      value: entry.value,
+      profile: Array.from(entry.profiles.values())[0] as CharacterLensProfile,
+    }))
+    .sort((left, right) => right.value.length - left.value.length);
 
   const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
   const nodes: Array<{ node: Text; start: number; end: number }> = [];
@@ -264,8 +281,8 @@ export async function injectCharacterMentionAnnotationsAsync(
     const length = node.nodeValue?.length ?? 0;
     if (length && !shouldSkipNode(node)) {
       nodes.push({ node, start: offset, end: offset + length });
+      offset += length;
     }
-    offset += length;
   }
 
   let annotated = 0;
@@ -273,11 +290,51 @@ export async function injectCharacterMentionAnnotationsAsync(
   for (const entry of nodes) {
     if (shouldCancel() || !entry.node.isConnected) return annotated;
     if (annotated >= maxAnnotations) break;
-    const matches = sorted.filter(
-      (annotation) => annotation.startOffset >= entry.start && annotation.endOffset <= entry.end,
-    );
-    if (!matches.length) continue;
     const source = entry.node.nodeValue ?? "";
+    const matches: CharacterLensMentionAnnotation[] = [];
+    for (const annotation of sorted) {
+      if (annotation.startOffset < entry.start || annotation.endOffset > entry.end) continue;
+      const start = annotation.startOffset - entry.start;
+      const end = annotation.endOffset - entry.start;
+      if (source.slice(start, end) !== annotation.text) continue;
+      matches.push(annotation);
+    }
+    const occupied = new Uint8Array(source.length);
+    for (const annotation of matches) {
+      const start = Math.max(0, annotation.startOffset - entry.start);
+      const end = Math.min(source.length, annotation.endOffset - entry.start);
+      occupied.fill(1, start, end);
+    }
+    for (const term of safeTerms) {
+      let from = 0;
+      while (from < source.length) {
+        const start = source.indexOf(term.value, from);
+        if (start < 0) break;
+        const end = start + term.value.length;
+        from = start + Math.max(1, term.value.length);
+        if (!isBoundaryMatch(source, start, term.value.length, term.value)) continue;
+        let overlaps = false;
+        for (let index = start; index < end; index += 1) {
+          if (occupied[index]) {
+            overlaps = true;
+            break;
+          }
+        }
+        if (overlaps) continue;
+        occupied.fill(1, start, end);
+        matches.push({
+          mentionId: "",
+          text: term.value,
+          personaId: term.profile.personaId || "",
+          name: term.profile.name,
+          identity: term.profile.identity,
+          startOffset: entry.start + start,
+          endOffset: entry.start + end,
+        });
+      }
+    }
+    if (!matches.length) continue;
+    matches.sort((left, right) => left.startOffset - right.startOffset);
     const fragment = doc.createDocumentFragment();
     let cursor = 0;
     for (const annotation of matches) {
@@ -290,8 +347,8 @@ export async function injectCharacterMentionAnnotationsAsync(
       const marker = doc.createElement("span");
       marker.className = CLASS_NAME;
       marker.setAttribute("data-character", annotation.name);
-      marker.setAttribute("data-persona-id", annotation.personaId);
-      marker.setAttribute("data-mention-id", annotation.mentionId);
+      if (annotation.personaId) marker.setAttribute("data-persona-id", annotation.personaId);
+      if (annotation.mentionId) marker.setAttribute("data-mention-id", annotation.mentionId);
       marker.setAttribute("cfi-skip", "");
       marker.setAttribute("cfi-inert", "");
       marker.title = annotation.identity || annotation.name;

@@ -5909,7 +5909,7 @@ html, body {
     }
 
     function characterLensNames() {
-      var names = [];
+      var terms = {};
       var genericAliases = { '侦探': true, '偵探': true, '主任侦探': true, '主任偵探': true, '警官': true, '警察': true, '警探': true, '刑警': true, '助手': true, '秘书': true, '秘書': true, '医生': true, '醫生': true, '医师': true, '醫師': true, '老师': true, '老師': true, '教授': true, '学生': true, '學生': true, '同学': true, '同學': true, '律师': true, '律師': true, '记者': true, '記者': true, '编辑': true, '編輯': true, '司机': true, '司機': true, '船长': true, '船長': true, '主人': true, '管家': true, '仆人': true, '僕人': true, '侍女': true, '先生': true, '小姐': true, '女士': true, '夫人': true, '太太': true, '大人': true, '老板': true, '老闆': true, '掌柜': true, '掌櫃': true, '青年': true, '男子': true, '女子': true, '少年': true, '少女': true, '老人': true, '妇人': true, '婦人': true, mister: true, sir: true, madam: true, miss: true, mrs: true, mr: true, ms: true, doctor: true, teacher: true, professor: true, student: true, captain: true, master: true, servant: true, butler: true, inspector: true, officer: true, police: true, assistant: true, secretary: true, lawyer: true, reporter: true, journalist: true, driver: true };
       for (var i = 0; i < _characterLensProfiles.length; i++) {
         var profile = _characterLensProfiles[i];
@@ -5917,8 +5917,20 @@ html, body {
         for (var j = 0; j < values.length; j++) {
           var value = String(values[j] || '').trim();
           if (j > 0 && genericAliases[value.toLowerCase()]) continue;
-          if (value) names.push({ value: value, profile: profile });
+          if (!value) continue;
+          var normalized = value.toLowerCase();
+          var entry = terms[normalized] || { value: value, profiles: {} };
+          entry.profiles[profile.personaId || profile.name || normalized] = profile;
+          terms[normalized] = entry;
         }
+      }
+      var names = [];
+      for (var key in terms) {
+        if (!Object.prototype.hasOwnProperty.call(terms, key)) continue;
+        var term = terms[key];
+        var profileIds = Object.keys(term.profiles);
+        if (profileIds.length !== 1) continue;
+        names.push({ value: term.value, profile: term.profiles[profileIds[0]] });
       }
       names.sort(function(a, b) { return b.value.length - a.value.length; });
       return names;
@@ -5993,7 +6005,8 @@ html, body {
       var annotations = _characterLensMentions.filter(function(item) {
         return Number(item.sectionIndex) === Number(sectionIndex);
       });
-      if (!annotations.length) return;
+      var safeNames = characterLensNames();
+      if (!annotations.length && !safeNames.length) return;
       annotations.sort(function(a, b) { return Number(a.startOffset) - Number(b.startOffset); });
       var walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, null);
       var textNodes = [];
@@ -6008,6 +6021,7 @@ html, body {
         flatText += value;
         textNodes.push({ node: current, start: start, end: flatText.length });
       }
+      if (!textNodes.length) return;
       function findNearestOccurrence(text, from, expected) {
         if (!text) return -1;
         var first = flatText.indexOf(text, from);
@@ -6037,37 +6051,75 @@ html, body {
         }
         return -1;
       }
-      var planned = [];
+      function overlaps(intervals, start, end) {
+        for (var i = 0; i < intervals.length; i++) {
+          if (start < intervals[i].end && end > intervals[i].start) return true;
+        }
+        return false;
+      }
+      var plannedBySpan = {};
+      var occupiedBySpan = {};
+      var plannedCount = 0;
       var searchFrom = 0;
-      for (var a = 0; a < annotations.length && planned.length < 300; a++) {
+      for (var a = 0; a < annotations.length && plannedCount < 600; a++) {
         var annotation = annotations[a];
         var text = String(annotation.text || '');
         var expected = Math.max(0, Number(annotation.startOffset) || 0);
         var position = findNearestOccurrence(text, searchFrom, expected);
         if (position < 0) continue;
-        var spanIndex = findSpanIndex(position);
         var end = position + text.length;
-        if (spanIndex < 0 || end > textNodes[spanIndex].end) continue;
-        var entry = textNodes[spanIndex];
-        planned.push({
-          spanIndex: spanIndex,
-          start: position - entry.start,
-          end: end - entry.start,
-          annotation: annotation,
-        });
         searchFrom = end;
+        var spanIndex = findSpanIndex(position);
+        var endSpanIndex = findSpanIndex(end - 1);
+        if (spanIndex < 0 || spanIndex !== endSpanIndex) continue;
+        var entry = textNodes[spanIndex];
+        var localStart = position - entry.start;
+        var localEnd = end - entry.start;
+        if (localStart < 0 || localEnd > (entry.node.nodeValue || '').length) continue;
+        if (!plannedBySpan[spanIndex]) plannedBySpan[spanIndex] = [];
+        if (!occupiedBySpan[spanIndex]) occupiedBySpan[spanIndex] = [];
+        plannedBySpan[spanIndex].push({ spanIndex: spanIndex, start: localStart, end: localEnd, annotation: annotation });
+        occupiedBySpan[spanIndex].push({ start: localStart, end: localEnd });
+        plannedCount++;
       }
-      var plannedBySpan = {};
-      for (var p = 0; p < planned.length; p++) {
-        var item = planned[p];
-        if (!plannedBySpan[item.spanIndex]) plannedBySpan[item.spanIndex] = [];
-        plannedBySpan[item.spanIndex].push(item);
+      for (var n = 0; n < textNodes.length && plannedCount < 600; n++) {
+        var source = textNodes[n].node.nodeValue || '';
+        var intervals = occupiedBySpan[n] || [];
+        for (var ni = 0; ni < safeNames.length && plannedCount < 600; ni++) {
+          var name = safeNames[ni];
+          var from = 0;
+          while (from < source.length && plannedCount < 600) {
+            var matchStart = source.indexOf(name.value, from);
+            if (matchStart < 0) break;
+            var matchEnd = matchStart + name.value.length;
+            from = matchStart + Math.max(1, name.value.length);
+            if (!isCharacterBoundary(source, matchStart, name.value.length, name.value)) continue;
+            if (overlaps(intervals, matchStart, matchEnd)) continue;
+            var profile = name.profile;
+            if (!plannedBySpan[n]) plannedBySpan[n] = [];
+            plannedBySpan[n].push({
+              spanIndex: n,
+              start: matchStart,
+              end: matchEnd,
+              annotation: {
+                mentionId: '',
+                text: source.slice(matchStart, matchEnd),
+                personaId: profile.personaId || '',
+                name: profile.name,
+                identity: profile.identity,
+              },
+            });
+            intervals.push({ start: matchStart, end: matchEnd });
+            plannedCount++;
+          }
+        }
       }
       var annotateSpan = function(spanIndex, items) {
         var entry = textNodes[spanIndex];
         var source = entry.node.nodeValue || '';
         var fragment = doc.createDocumentFragment();
         var cursor = 0;
+        items.sort(function(a, b) { return a.start - b.start; });
         for (var m = 0; m < items.length; m++) {
           var annotation = items[m].annotation;
           var start = items[m].start;
@@ -6077,8 +6129,8 @@ html, body {
           var marker = doc.createElement('span');
           marker.className = CHARACTER_LENS_CLASS;
           marker.setAttribute('data-character', annotation.name || annotation.text || '');
-          marker.setAttribute('data-persona-id', annotation.personaId || '');
-          marker.setAttribute('data-mention-id', annotation.mentionId || '');
+          if (annotation.personaId) marker.setAttribute('data-persona-id', annotation.personaId);
+          if (annotation.mentionId) marker.setAttribute('data-mention-id', annotation.mentionId);
           marker.setAttribute('cfi-skip', '');
           marker.setAttribute('cfi-inert', '');
           marker.title = annotation.identity || annotation.name || annotation.text || '';

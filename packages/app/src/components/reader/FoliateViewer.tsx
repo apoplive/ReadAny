@@ -1177,8 +1177,9 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           return injectCharacterMentionAnnotationsAsync(
             doc,
             annotations,
-            300,
+            600,
             () => !doc.defaultView || !doc.body?.isConnected,
+            profiles,
           );
         }
         if (knowledge) {

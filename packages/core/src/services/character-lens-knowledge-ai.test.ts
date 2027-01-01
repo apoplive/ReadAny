@@ -183,4 +183,108 @@ describe("character response compatibility", () => {
       }),
     );
   });
+
+  it("expands repeated unambiguous names across the whole chapter", async () => {
+    invokeMock.mockResolvedValue({
+      content: JSON.stringify({
+        scenes: [],
+        personas: [
+          {
+            id: "p1",
+            displayName: "奥林·因坎旦萨",
+            firstQuote: "奥林·因坎旦萨走进来",
+          },
+        ],
+        mentions: [{ id: "m1", text: "奥林·因坎旦萨", occurrence: 0 }],
+        resolutions: [
+          {
+            mentionId: "m1",
+            status: "confirmed",
+            personaId: "p1",
+            basis: "完整姓名",
+          },
+        ],
+        claims: [],
+        events: [],
+      }),
+    });
+
+    const chapterText = "奥林·因坎旦萨走进来。奥林看着他。奥林·因坎旦萨又走了。";
+    const batch = await analyzeCharacterKnowledgeWithAI({
+      aiConfig: {} as unknown as AIConfig,
+      bookId: "book",
+      bookVersion: "version-1",
+      sectionIndex: 0,
+      chapterTitle: "Chapter",
+      chapterText,
+    });
+
+    expect(batch.mentions.map((mention) => mention.text)).toEqual([
+      "奥林·因坎旦萨",
+      "奥林·因坎旦萨",
+      "奥林",
+    ]);
+    expect(new Set(batch.mentions.map((mention) => mention.anchor.startOffset)).size).toBe(3);
+    expect(batch.resolutions.every((resolution) => resolution.status === "confirmed")).toBe(true);
+  });
+
+  it("normalizes Chinese and descriptive claim kinds and infers relation claims", async () => {
+    invokeMock.mockResolvedValue({
+      content: JSON.stringify({
+        scenes: [],
+        personas: [
+          { id: "ao", displayName: "奥林", firstQuote: "奥林走进房间" },
+          { id: "hal", displayName: "哈尔", firstQuote: "哈尔抬起头" },
+        ],
+        mentions: [
+          { id: "m1", text: "奥林", occurrence: 0 },
+          { id: "m2", text: "哈尔", occurrence: 0 },
+        ],
+        resolutions: [
+          { mentionId: "m1", status: "confirmed", personaId: "ao", basis: "姓名" },
+          { mentionId: "m2", status: "confirmed", personaId: "hal", basis: "姓名" },
+        ],
+        claims: [
+          {
+            subjectPersonaId: "ao",
+            objectPersonaId: "hal",
+            kind: "关系",
+            text: "奥林是哈尔的哥哥",
+            sourceType: "narrator",
+            quote: "奥林是哈尔的哥哥",
+          },
+          {
+            subjectPersonaId: "ao",
+            kind: "身份",
+            text: "奥林是红雀队弃踢手",
+            sourceType: "叙述者",
+            quote: "奥林是红雀队弃踢手",
+          },
+          {
+            subjectPersonaId: "ao",
+            kind: "other",
+            text: "据称奥林每天早晨都会打电话",
+            sourceType: "narrator",
+            quote: "据称奥林每天早晨都会打电话",
+          },
+        ],
+        events: [],
+      }),
+    });
+
+    const batch = await analyzeCharacterKnowledgeWithAI({
+      aiConfig: {} as unknown as AIConfig,
+      bookId: "book",
+      bookVersion: "version-1",
+      sectionIndex: 0,
+      chapterTitle: "Chapter",
+      chapterText: "奥林走进房间，哈尔抬起头。奥林是哈尔的哥哥，奥林是红雀队弃踢手，据称奥林每天早晨都会打电话。",
+    });
+
+    expect(batch.claims.map((claim) => claim.kind)).toEqual([
+      "relation",
+      "identity",
+      "testimony",
+    ]);
+  });
 });

@@ -475,7 +475,21 @@ export function getCharacterNameTerms(
 ): string[] {
   const primaryName = detection.name.trim();
   const normalizedPrimary = primaryName.toLocaleLowerCase();
-  const terms = [primaryName, ...detection.aliases]
+  const derivedAliases: string[] = [];
+  if (primaryName) {
+    if (/[\u3400-\u9fff]/u.test(primaryName)) {
+      const shortName = primaryName.split(/[·・•]/u)[0]?.trim() ?? "";
+      if (shortName && shortName !== primaryName && Array.from(shortName).length >= 2) {
+        derivedAliases.push(shortName);
+      }
+    } else {
+      const firstToken = primaryName.split(/\s+/u)[0]?.trim() ?? "";
+      if (firstToken && firstToken !== primaryName && firstToken.length >= 2) {
+        derivedAliases.push(firstToken);
+      }
+    }
+  }
+  const terms = [primaryName, ...derivedAliases, ...detection.aliases]
     .map((name) => name.trim())
     .filter((name) => {
       if (!name) return false;
