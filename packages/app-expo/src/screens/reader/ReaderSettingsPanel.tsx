@@ -7,7 +7,7 @@ import { useColors } from "@/styles/theme";
 import {
   getPlatformService,
   installDictionaryDirectory,
-  installDictionaryFiles,
+  installDictionaryPaths,
   removeInstalledDictionary,
 } from "@readany/core/services";
 import { useCharacterLensStore, useDictionaryStore, useFontStore } from "@readany/core/stores";
@@ -545,16 +545,13 @@ function DictionarySettingsRow({
       const platform = getPlatformService();
       const picked = await platform.pickFile({
         multiple: true,
+        preserveFileName: true,
       });
       if (!picked) return;
       const paths = Array.isArray(picked) ? picked : [picked];
-      const files = await Promise.all(
-        paths.map(async (path) => ({
-          name: getDictionaryFileName(path),
-          data: await platform.readFile(path),
-        })),
+      const installed = await installDictionaryPaths(
+        paths.map((path) => ({ name: getDictionaryFileName(path), path })),
       );
-      const installed = await installDictionaryFiles(files);
       setMessage(
         t("dictionary.imported", "已导入 {{count}} 部词典：{{names}}", {
           count: installed.length,

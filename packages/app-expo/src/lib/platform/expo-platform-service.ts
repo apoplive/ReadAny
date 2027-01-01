@@ -14,6 +14,7 @@ import i18n from "@readany/core/i18n";
 import type {
   BrowserSession,
   DirectoryEntry,
+  FileRangeReader,
   FetchOptions,
   FilePickerOptions,
   FileTransferOptions,
@@ -90,6 +91,41 @@ export class ExpoPlatformService implements IPlatformService {
     file.write(content);
   }
 
+  async copyFile(sourcePath: string, destinationPath: string): Promise<void> {
+    const destination = new File(destinationPath);
+    if (sourcePath.startsWith("content://")) {
+      await LegacyFS.copyAsync({ from: sourcePath, to: destination.uri });
+      return;
+    }
+    const source = new File(sourcePath);
+    source.copy(destination);
+  }
+
+  async getFileSize(path: string): Promise<number> {
+    return new File(path).size;
+  }
+
+  async readFileRange(path: string, offset: number, length: number): Promise<Uint8Array> {
+    const handle = new File(path).open();
+    try {
+      handle.offset = offset;
+      return handle.readBytes(length);
+    } finally {
+      handle.close();
+    }
+  }
+
+  async openFileReader(path: string): Promise<FileRangeReader> {
+    const handle = new File(path).open();
+    return {
+      read: async (offset, length) => {
+        handle.offset = offset;
+        return handle.readBytes(length);
+      },
+      close: () => handle.close(),
+    };
+  }
+
   async readTextFile(path: string): Promise<string> {
     const file = new File(path);
     return file.text();
@@ -112,6 +148,23 @@ export class ExpoPlatformService implements IPlatformService {
       }
       const tail = decoder.decode();
       if (tail) onChunk(tail);
+    } finally {
+      handle.close();
+    }
+  }
+
+  async writeTextFileChunks(
+    path: string,
+    producer: (write: (chunk: string) => void) => Promise<void>,
+  ): Promise<void> {
+    const file = new File(path);
+    file.create({ overwrite: true, intermediates: true });
+    const handle = file.open();
+    const encoder = new TextEncoder();
+    try {
+      await producer((chunk) => {
+        if (chunk) handle.writeBytes(encoder.encode(chunk));
+      });
     } finally {
       handle.close();
     }
@@ -193,6 +246,24 @@ export class ExpoPlatformService implements IPlatformService {
 
       if (result.canceled || !result.assets || result.assets.length === 0) {
         return null;
+      }
+
+      if (options?.preserveFileName) {
+        const pickedPaths: string[] = [];
+        for (const [index, asset] of result.assets.entries()) {
+          const itemDirectory = new Directory(
+            Paths.cache,
+            `readany-pick-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 8)}`,
+          );
+          itemDirectory.create({ intermediates: true, idempotent: true });
+          const destination = new File(
+            itemDirectory,
+            asset.name || getSafEntryName(asset.uri),
+          );
+          await LegacyFS.copyAsync({ from: asset.uri, to: destination.uri });
+          pickedPaths.push(destination.uri);
+        }
+        return options.multiple ? pickedPaths : pickedPaths[0] ?? null;
       }
 
       if (options?.multiple) {

@@ -1,5 +1,5 @@
 import type { DictionaryEntry, DictionaryImportFile, DictionaryPack } from "../types/dictionary";
-import { parseMdx } from "./mdx-parser";
+import { parseMdx, scanMdx, type MdxByteSource, type MdxScanMetadata } from "./mdx-parser";
 
 type TextDecoderConstructor = new (label?: string) => TextDecoder;
 
@@ -458,6 +458,10 @@ function cleanMdxDefinition(value: string): string {
   );
 }
 
+function getMdxLinkTarget(definition: string): string | null {
+  return definition.match(/@@@LINK\s*=\s*([^\r\n<]+)/i)?.[1]?.trim() || null;
+}
+
 function prepareMdxRuntime(): void {
   getTextDecoderConstructor();
 }
@@ -514,5 +518,74 @@ export async function parseMdxDictionaryFile(
     entryCount: entries.length,
     sourceFiles: [file.name],
     entries,
+  };
+}
+
+export interface StreamMdxDictionaryPackOptions {
+  name: string;
+  source: MdxByteSource;
+  id: string;
+  importedAt: number;
+  write: (chunk: string) => void;
+}
+
+export async function streamMdxDictionaryPack(
+  options: StreamMdxDictionaryPackOptions,
+): Promise<Omit<DictionaryPack, "entries">> {
+  const { name, source, id, importedAt } = options;
+  let buffer = "";
+  let metadata: MdxScanMetadata | undefined;
+  let entryCount = 0;
+
+  const flush = () => {
+    if (!buffer) return;
+    options.write(buffer);
+    buffer = "";
+  };
+  const emit = (chunk: string) => {
+    buffer += chunk;
+    if (buffer.length >= 256 * 1024) flush();
+  };
+  const emitEntry = (entry: DictionaryEntry) => {
+    emit(`${entryCount ? "," : ""}${JSON.stringify(entry)}`);
+    entryCount++;
+  };
+
+  await scanMdx(source, {
+    onMetadata: (info) => {
+      metadata = info;
+      const resolvedName = info.title?.trim() || baseName(name);
+      const header = {
+        id,
+        name: resolvedName,
+        format: "mdx",
+        ...(info.language ? { language: info.language } : {}),
+        sourceFiles: [name],
+        importedAt,
+      };
+      emit(`${JSON.stringify(header).slice(0, -1)},"entries":[`);
+    },
+    onEntry: (item) => {
+      const word = item.word.trim();
+      if (!word) return;
+      const definition = getMdxLinkTarget(item.definition)
+        ? item.definition.trim()
+        : cleanMdxDefinition(item.definition);
+      if (definition) emitEntry({ word, definition });
+    },
+  });
+
+  emit(`],"entryCount":${entryCount}}`);
+  flush();
+  if (!metadata || entryCount === 0) throw new Error("MDX 词典中没有可用的词条");
+  const resolvedName = metadata.title?.trim() || baseName(name);
+  return {
+    id,
+    name: resolvedName,
+    format: "mdx",
+    ...(metadata.language ? { language: metadata.language } : {}),
+    entryCount,
+    sourceFiles: [name],
+    importedAt,
   };
 }

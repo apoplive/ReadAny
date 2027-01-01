@@ -97,6 +97,9 @@ export interface ReaderBridgeCallbacks {
   onToggleBookmark?: () => void;
   onBookmarkPull?: (detail: BookmarkPullEvent) => void;
   onWordLensLookup?: (word: string) => void;
+  onWordLensLookupBatch?: (
+    words: string[],
+  ) => Promise<Record<string, { matchedWord: string; gloss: string }>>;
   onCharacterLensLookup?: (
     name: string,
     target?: { personaId?: string; mentionId?: string },
@@ -751,6 +754,19 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
     `);
   }, []);
 
+  const setWordLensEnabled = useCallback((level: string) => {
+    webViewRef.current?.injectJavaScript(`
+      (function() {
+        try {
+          if (window.setWordLensEnabled) {
+            window.setWordLensEnabled(${JSON.stringify(level)});
+          }
+        } catch(e) { console.error('[WebView] setWordLensEnabled error:', e); }
+      })();
+      true;
+    `);
+  }, []);
+
   const setCharacterLensProfiles = useCallback(
     (
       profiles: Array<{ name: string; aliases: string[]; identity: string; personaId?: string }>,
@@ -907,6 +923,40 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
           break;
         case "wordLensLookup":
           if (msg.word) cb.onWordLensLookup?.(String(msg.word));
+          break;
+        case "wordLensLookupBatch":
+          {
+            const requestId = typeof msg.requestId === "string" ? msg.requestId : "";
+            const words = Array.isArray(msg.words)
+              ? msg.words.filter((word: unknown): word is string => typeof word === "string")
+              : [];
+            void (cb.onWordLensLookupBatch?.(words) ?? Promise.resolve({}))
+              .then((result) => {
+                webViewRef.current?.injectJavaScript(`
+                  (function() {
+                    try {
+                      if (window.resolveWordLensLookupBatch) {
+                        window.resolveWordLensLookupBatch(${JSON.stringify(requestId)}, ${JSON.stringify(result)});
+                      }
+                    } catch(e) { console.error('[WebView] resolveWordLensLookupBatch error:', e); }
+                  })();
+                  true;
+                `);
+              })
+              .catch((error) => {
+                console.warn("[ReaderBridge] Word Lens batch lookup failed:", error);
+                webViewRef.current?.injectJavaScript(`
+                  (function() {
+                    try {
+                      if (window.resolveWordLensLookupBatch) {
+                        window.resolveWordLensLookupBatch(${JSON.stringify(requestId)}, {});
+                      }
+                    } catch(e) {}
+                  })();
+                  true;
+                `);
+              });
+          }
           break;
         case "characterLensLookup":
           if (msg.name) {
@@ -1111,6 +1161,7 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
       injectRuby,
       removeRuby,
       setWordLensGlossary,
+      setWordLensEnabled,
       removeWordLens,
       setCharacterLensProfiles,
       removeCharacterLens,
@@ -1152,6 +1203,7 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
       injectRuby,
       removeRuby,
       setWordLensGlossary,
+      setWordLensEnabled,
       removeWordLens,
       setCharacterLensProfiles,
       removeCharacterLens,

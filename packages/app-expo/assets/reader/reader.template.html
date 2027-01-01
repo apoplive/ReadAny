@@ -1623,7 +1623,10 @@
             try { doInjectRubyAnnotations(doc, _rubyMode); } catch(e) {}
           }
           if (_wordLensEnabled) {
-            try { doInjectWordLens(doc); } catch(e) {}
+            try {
+              doInjectWordLens(doc);
+              requestWordLensCandidates();
+            } catch(e) {}
           }
           if (_characterLensProfiles.length) {
             try {
@@ -5297,6 +5300,11 @@ html, body {
     var WORD_LENS_STYLE_ID = 'readany-word-lens-style';
     var WORD_LENS_CLASS = 'readany-word-lens';
     var _wordLensGlossary = {};
+    var _wordLensQueried = {};
+    var _wordLensQueued = {};
+    var _wordLensBatchWords = [];
+    var _wordLensBatchRequestId = null;
+    var _wordLensBatchSeq = 0;
     var _wordLensLevel = 'B1';
     var _wordLensEnabled = false;
     var _lastWordLensLookupAt = 0;
@@ -5362,6 +5370,86 @@ html, body {
       }
       return null;
     }
+
+    function wordLensCollectCandidates() {
+      var candidates = [];
+      var maxBatch = 2000;
+      var minLatin = wordLensMinLatin(_wordLensLevel);
+      var minCjk = wordLensMinCjk(_wordLensLevel);
+      var docs = getLoadedLensDocs();
+      for (var di = 0; di < docs.length && candidates.length < maxBatch; di++) {
+        var doc = docs[di];
+        if (!doc || !doc.body) continue;
+        var walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, null);
+        var current;
+        while ((current = walker.nextNode()) && candidates.length < maxBatch) {
+          var value = current.nodeValue || '';
+          if (!value.trim()) continue;
+          var parent = current.parentElement;
+          if (!parent || (parent.closest && parent.closest('ruby, rt, rp, script, style, .readany-translation, .' + WORD_LENS_CLASS + ', .' + CHARACTER_LENS_CLASS))) continue;
+          var latinRegex = /[A-Za-z][A-Za-z'’-]*/g;
+          var match;
+          while ((match = latinRegex.exec(value)) && candidates.length < maxBatch) {
+            var latin = match[0].toLowerCase();
+            if (latin.length >= minLatin && !_wordLensQueried[latin] && !_wordLensQueued[latin]) {
+              _wordLensQueued[latin] = true;
+              candidates.push(latin);
+            }
+          }
+          for (var i = 0; i < value.length && candidates.length < maxBatch; i++) {
+            if (!/[\u3400-\u9fff]/.test(value.charAt(i))) continue;
+            for (var len = 8; len >= minCjk && i + len <= value.length && candidates.length < maxBatch; len--) {
+              var candidate = value.slice(i, i + len);
+              if (!/^[\u3400-\u9fff]+$/.test(candidate)) continue;
+              if (!_wordLensQueried[candidate] && !_wordLensQueued[candidate]) {
+                _wordLensQueued[candidate] = true;
+                candidates.push(candidate);
+              }
+            }
+          }
+        }
+      }
+      return candidates;
+    }
+
+    function requestWordLensCandidates() {
+      if (!_wordLensEnabled || _wordLensBatchRequestId || candidatesInFlight()) return;
+      var candidates = wordLensCollectCandidates();
+      if (!candidates.length) return;
+      _wordLensBatchWords = candidates;
+      _wordLensBatchSeq++;
+      _wordLensBatchRequestId = 'word-lens-' + _wordLensBatchSeq;
+      postToRN('wordLensLookupBatch', {
+        requestId: _wordLensBatchRequestId,
+        words: candidates,
+      });
+    }
+
+    function candidatesInFlight() {
+      return _wordLensBatchRequestId !== null;
+    }
+
+    window.resolveWordLensLookupBatch = function(requestId, result) {
+      if (!_wordLensEnabled || requestId !== _wordLensBatchRequestId) return;
+      var resolved = result && typeof result === 'object' ? result : {};
+      for (var i = 0; i < _wordLensBatchWords.length; i++) {
+        var word = _wordLensBatchWords[i];
+        _wordLensQueried[word] = true;
+        delete _wordLensQueued[word];
+        var item = resolved[word];
+        if (item && typeof item === 'object' && item.gloss) {
+          _wordLensGlossary[word] = String(item.gloss);
+        }
+      }
+      _wordLensBatchWords = [];
+      _wordLensBatchRequestId = null;
+      var docs = getLoadedLensDocs();
+      for (var di = 0; di < docs.length; di++) {
+        try { doInjectWordLens(docs[di]); } catch(e) {}
+      }
+      if (candidatesInFlight()) return;
+      requestWordLensCandidates();
+    };
 
     function wordLensScan(text, maxTokens) {
       var tokens = [];
@@ -5538,6 +5626,8 @@ html, body {
       try {
         var parsed = typeof glossaryJson === 'string' ? JSON.parse(glossaryJson) : glossaryJson;
         _wordLensGlossary = parsed && typeof parsed === 'object' ? parsed : {};
+        _wordLensQueried = {};
+        _wordLensQueued = {};
         _wordLensLevel = level || 'B1';
         _wordLensEnabled = Object.keys(_wordLensGlossary).length > 0;
         var docs = getLoadedLensDocs();
@@ -5548,9 +5638,28 @@ html, body {
       } catch(e) { console.error('[WordLens] Failed to set glossary:', e); }
     };
 
+    window.setWordLensEnabled = function(level) {
+      _wordLensGlossary = {};
+      _wordLensQueried = {};
+      _wordLensQueued = {};
+      _wordLensBatchWords = [];
+      _wordLensBatchRequestId = null;
+      _wordLensLevel = level || 'B1';
+      _wordLensEnabled = true;
+      var docs = getLoadedLensDocs();
+      for (var i = 0; i < docs.length; i++) {
+        try { doInjectWordLens(docs[i]); } catch(e) {}
+      }
+      requestWordLensCandidates();
+    };
+
     window.removeWordLens = function() {
       _wordLensEnabled = false;
       _wordLensGlossary = {};
+      _wordLensQueried = {};
+      _wordLensQueued = {};
+      _wordLensBatchWords = [];
+      _wordLensBatchRequestId = null;
       var docs = getLoadedLensDocs();
       for (var i = 0; i < docs.length; i++) wordLensRemove(docs[i]);
     };

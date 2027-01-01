@@ -3,7 +3,10 @@ import {
   parseJsonDictionaryFile,
   parseMdxDictionaryFile,
   parseTsvDictionaryFile,
+  resolveMdxLinkedEntries,
+  streamMdxDictionaryPack,
 } from "../import/stardict";
+import type { MdxByteSource } from "../import/mdx-parser";
 import { useDictionaryStore } from "../stores/dictionary-store";
 import type { ISyncBackend, RemoteFile } from "../sync/sync-backend";
 import type {
@@ -151,7 +154,10 @@ async function readPackEntries(id: string): Promise<DictionaryEntry[]> {
   const dir = await getDictionaryDir();
   const path = await platform.joinPath(dir, `${id}.json`);
   const parsed = await readDictionaryPackFile(path, id);
-  const entries = parsed.entries;
+  const entries =
+    parsed.format === "mdx" && parsed.entries.some((entry) => /@@@LINK/i.test(entry.definition))
+      ? resolveMdxLinkedEntries(parsed.entries)
+      : parsed.entries;
   packCache.set(id, entries);
   return entries;
 }
@@ -200,6 +206,86 @@ export async function installDictionaryFiles(
     installed.push(meta);
   }
   clearLookupCache();
+  return installed;
+}
+
+export interface DictionaryPathFile {
+  name: string;
+  path: string;
+}
+
+async function installMdxDictionaryPath(file: DictionaryPathFile): Promise<DictionaryPackMeta> {
+  const platform = getPlatformService();
+  if (
+    !platform.copyFile ||
+    !platform.getFileSize ||
+    !platform.readFileRange ||
+    !platform.writeTextFileChunks
+  ) {
+    const installed = await installDictionaryFiles([
+      { name: file.name, data: await platform.readFile(file.path) },
+    ]);
+    if (!installed[0]) throw new Error("MDX 词典导入失败");
+    return installed[0];
+  }
+
+  const id = createId();
+  const importedAt = Date.now();
+  const directory = await getDictionaryDir();
+  const sourcePath = await platform.joinPath(directory, `.mdx-source-${id}.mdx`);
+  const outputPath = await platform.joinPath(directory, `${id}.json`);
+  let metadata: Omit<DictionaryPack, "entries"> | undefined;
+  let reader: Awaited<ReturnType<NonNullable<typeof platform.openFileReader>>> | undefined;
+  try {
+    await platform.copyFile(file.path, sourcePath);
+    const size = await platform.getFileSize(sourcePath);
+    reader = platform.openFileReader ? await platform.openFileReader(sourcePath) : undefined;
+    const source: MdxByteSource = {
+      size,
+      read: reader
+        ? (offset, length) => reader!.read(offset, length)
+        : (offset, length) => platform.readFileRange!(sourcePath, offset, length),
+    };
+    await platform.writeTextFileChunks(outputPath, async (write) => {
+      metadata = await streamMdxDictionaryPack({
+        name: file.name,
+        source,
+        id,
+        importedAt,
+        write,
+      });
+    });
+    if (!metadata) throw new Error("MDX 词典导入失败");
+    useDictionaryStore.getState().addDictionary(metadata);
+    clearLookupCache();
+    return metadata;
+  } catch (error) {
+    await platform.deleteFile(outputPath).catch(() => undefined);
+    throw error;
+  } finally {
+    await reader?.close();
+    await platform.deleteFile(sourcePath).catch(() => undefined);
+  }
+}
+
+export async function installDictionaryPaths(
+  files: DictionaryPathFile[],
+): Promise<DictionaryPackMeta[]> {
+  if (!files.length) throw new Error("未选择词典文件");
+  const installed: DictionaryPackMeta[] = [];
+  const regularFiles: DictionaryImportFile[] = [];
+  for (const file of files) {
+    if (getDictionaryExtension(file.name) === ".mdx") {
+      installed.push(await installMdxDictionaryPath(file));
+    } else {
+      regularFiles.push({
+        name: file.name,
+        data: await getPlatformService().readFile(file.path),
+      });
+    }
+  }
+  if (regularFiles.length) installed.push(...(await installDictionaryFiles(regularFiles)));
+  if (!installed.length) throw new Error("没有找到可导入的词典");
   return installed;
 }
 
@@ -292,6 +378,10 @@ export async function installDictionaryDirectory(root: string): Promise<Dictiona
       key.startsWith("stardict:") &&
       !group.some((file) => getDictionaryExtension(file.name) === ".ifo")
     ) {
+      continue;
+    }
+    if (group.length === 1 && getDictionaryExtension(group[0].name) === ".mdx") {
+      installed.push(...(await installDictionaryPaths(group)));
       continue;
     }
     const files: DictionaryImportFile[] = [];
@@ -639,6 +729,24 @@ export async function lookupDictionary(query: string): Promise<DictionaryLookupR
     normalized,
     match ? { query, matchedWord: match[0].word, entries: match } : null,
   );
+}
+
+export async function lookupDictionaryWords(
+  queries: string[],
+): Promise<Record<string, { matchedWord: string; gloss: string }>> {
+  const index = await getDictionaryIndex();
+  const result: Record<string, { matchedWord: string; gloss: string }> = {};
+  for (const query of queries) {
+    const normalized = normalizeWord(query);
+    if (!normalized) continue;
+    const match = findEntries(index, normalized);
+    if (!match?.length) continue;
+    result[query] = {
+      matchedWord: match[0].word,
+      gloss: compactGloss(match[0].definition),
+    };
+  }
+  return result;
 }
 
 function compactGloss(definition: string): string {

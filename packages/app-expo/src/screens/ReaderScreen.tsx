@@ -49,16 +49,14 @@ import { createSelectionNoteMutation, createStylusAnnotation } from "@readany/co
 import {
   analyzeCharacterKnowledgeWithAI,
   buildCharacterLensChapterDigest,
-  filterWordLensGlossary,
   getCharacterLensCardDetails,
   getCharacterLensCardSummary,
   getCharacterNameTerms,
   getPlatformService,
   getVisibleCharacterLensView,
-  getWordLensGlossary,
   lookupDictionary,
+  lookupDictionaryWords,
   saveCharacterLensChapterNote,
-  serializeWordLensGlossary,
   saveWordLensNote,
 } from "@readany/core/services";
 import {
@@ -784,6 +782,7 @@ export function ReaderScreen({ route, navigation }: Props) {
     onWordLensLookup: (word) => {
       void handleDictionaryLookup(word);
     },
+    onWordLensLookupBatch: (words) => lookupDictionaryWords(words),
     onCharacterLensLookup: (name, target) => {
       setSelectedCharacterName(name);
       setSelectedCharacterPersonaId(target?.personaId ?? null);
@@ -1067,29 +1066,14 @@ export function ReaderScreen({ route, navigation }: Props) {
       bridge.removeWordLens();
       return;
     }
-    let cancelled = false;
-    void getWordLensGlossary()
-      .then((glossary) => {
-        if (cancelled) return;
-        bridge.setWordLensGlossary(
-          serializeWordLensGlossary(filterWordLensGlossary(glossary, wordLensLevel)),
-          wordLensLevel,
-        );
-      })
-      .catch((error) => {
-        console.warn("[ReaderScreen] Failed to build Word Lens glossary:", error);
-        bridge.removeWordLens();
-      });
-    return () => {
-      cancelled = true;
-    };
+    bridge.setWordLensEnabled(wordLensLevel);
   }, [
     webViewReady,
     dictionaryCount,
     wordLensEnabled,
     wordLensLevel,
+    bridge.setWordLensEnabled,
     bridge.removeWordLens,
-    bridge.setWordLensGlossary,
   ]);
 
   useEffect(() => {

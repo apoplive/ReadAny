@@ -7,6 +7,7 @@
 
 export interface FilePickerOptions {
   multiple?: boolean;
+  preserveFileName?: boolean;
   filters?: Array<{
     name: string;
     extensions: string[];
@@ -17,6 +18,11 @@ export interface DirectoryEntry {
   name: string;
   path: string;
   isDirectory: boolean;
+}
+
+export interface FileRangeReader {
+  read(offset: number, length: number): Promise<Uint8Array>;
+  close(): Promise<void> | void;
 }
 
 export interface WebSocketOptions {
@@ -83,10 +89,18 @@ export interface IPlatformService {
   writeFile(path: string, data: Uint8Array): Promise<void>;
   writeTextFile(path: string, content: string): Promise<void>;
   readTextFile(path: string): Promise<string>;
+  copyFile?(sourcePath: string, destinationPath: string): Promise<void>;
+  getFileSize?(path: string): Promise<number>;
+  readFileRange?(path: string, offset: number, length: number): Promise<Uint8Array>;
+  openFileReader?(path: string): Promise<FileRangeReader>;
   readTextFileChunks?(
     path: string,
     chunkSize: number,
     onChunk: (chunk: string) => void,
+  ): Promise<void>;
+  writeTextFileChunks?(
+    path: string,
+    producer: (write: (chunk: string) => void) => Promise<void>,
   ): Promise<void>;
   mkdir(path: string): Promise<void>;
   exists(path: string): Promise<boolean>;

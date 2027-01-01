@@ -1,6 +1,7 @@
 export type {
   BrowserSession,
   DirectoryEntry,
+  FileRangeReader,
   IPlatformService,
   IDatabase,
   IWebSocket,
@@ -32,7 +33,9 @@ export {
   getWordLensMinLength,
   installDictionaryDirectory,
   installDictionaryFiles,
+  installDictionaryPaths,
   lookupDictionary,
+  lookupDictionaryWords,
   removeInstalledDictionary,
   scanWordLensText,
   serializeWordLensGlossary,

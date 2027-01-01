@@ -18,6 +18,22 @@ export interface ParsedMdxDictionary {
   entries: ParsedMdxEntry[];
 }
 
+export interface MdxByteSource {
+  readonly size: number;
+  read(offset: number, length: number): Promise<Uint8Array>;
+}
+
+export interface MdxScanMetadata {
+  title?: string;
+  language?: string;
+  entryCount: number;
+}
+
+export interface MdxScanOptions {
+  onMetadata?: (metadata: MdxScanMetadata) => void | Promise<void>;
+  onEntry: (entry: ParsedMdxEntry) => void | Promise<void>;
+}
+
 interface HeaderOptions {
   title?: string;
   language?: string;
@@ -557,4 +573,159 @@ export function parseMdx(data: Uint8Array): ParsedMdxDictionary {
     language: options.language,
     entries,
   };
+}
+
+async function readSourceRange(
+  source: MdxByteSource,
+  offset: number,
+  length: number,
+): Promise<Uint8Array> {
+  const boundedLength = Math.max(0, Math.min(length, source.size - offset));
+  if (!boundedLength) return new Uint8Array();
+  return source.read(offset, boundedLength);
+}
+
+async function readSourceUnsigned(
+  source: MdxByteSource,
+  offset: number,
+  length: number,
+): Promise<number> {
+  return readUnsigned(await readSourceRange(source, offset, length), 0, length);
+}
+
+export async function scanMdx(
+  source: MdxByteSource,
+  options: MdxScanOptions,
+): Promise<MdxScanMetadata> {
+  const headerLength = await readSourceUnsigned(source, 0, 4);
+  const header = parseHeader(
+    decodeBytes(
+      await readSourceRange(source, 4, headerLength),
+      "utf-16le",
+    ),
+  );
+  const headerOptions = parseOptions(header);
+  const keyHeaderStart = 4 + headerLength + 4;
+  const keyHeaderWidth = headerOptions.numWidth;
+  let cursor = keyHeaderStart;
+  const keyBlockCount = await readSourceUnsigned(source, cursor, keyHeaderWidth);
+  cursor += keyHeaderWidth;
+  const keyCount = await readSourceUnsigned(source, cursor, keyHeaderWidth);
+  cursor += keyHeaderWidth;
+  let keyInfoUnpackedSize = 0;
+  if (headerOptions.version >= 2) {
+    keyInfoUnpackedSize = await readSourceUnsigned(source, cursor, keyHeaderWidth);
+    cursor += keyHeaderWidth;
+  }
+  const keyInfoPackedSize = await readSourceUnsigned(source, cursor, keyHeaderWidth);
+  cursor += keyHeaderWidth;
+  const keyBlocksPackedSize = await readSourceUnsigned(source, cursor, keyHeaderWidth);
+  cursor += keyHeaderWidth;
+  if (headerOptions.version >= 2) cursor += 4;
+
+  let keyInfo = await readSourceRange(source, cursor, keyInfoPackedSize);
+  cursor += keyInfoPackedSize;
+  if (headerOptions.version >= 2 && headerOptions.encrypt === 2) {
+    keyInfo = decryptMdxBlock(keyInfo);
+  }
+  if (
+    headerOptions.version >= 2 &&
+    keyInfo.length >= 8 &&
+    readUint32LE(keyInfo, 0) === 2
+  ) {
+    keyInfo = inflate(keyInfo.subarray(8));
+    if (keyInfoUnpackedSize > 0 && keyInfo.length > keyInfoUnpackedSize) {
+      keyInfo = keyInfo.subarray(0, keyInfoUnpackedSize);
+    }
+  }
+
+  const decodedKeyInfo = readKeyBlockInfo(keyInfo, keyBlockCount, headerOptions);
+  const keyBlocksStart = cursor;
+  const keys: KeyItem[] = [];
+  cursor = keyBlocksStart;
+  for (const info of decodedKeyInfo.infos) {
+    const block = await readSourceRange(source, cursor, info.packedSize);
+    cursor += info.packedSize;
+    const unpacked = decompressBlock(
+      block,
+      info.unpackedSize,
+      (headerOptions.encrypt & 1) === 1,
+    );
+    keys.push(...parseKeyBlock(unpacked, info.entries, headerOptions));
+  }
+  if (keys.length > keyCount) keys.length = keyCount;
+
+  const metadata: MdxScanMetadata = {
+    title: headerOptions.title,
+    language: headerOptions.language,
+    entryCount: keys.length,
+  };
+  await options.onMetadata?.(metadata);
+
+  const recordHeaderStart = keyBlocksStart + keyBlocksPackedSize;
+  cursor = recordHeaderStart;
+  const recordBlockCount = await readSourceUnsigned(source, cursor, keyHeaderWidth);
+  cursor += keyHeaderWidth;
+  cursor += keyHeaderWidth;
+  const recordInfoCompressedSize = await readSourceUnsigned(source, cursor, keyHeaderWidth);
+  cursor += keyHeaderWidth;
+  const recordBlocksCompressedSize = await readSourceUnsigned(source, cursor, keyHeaderWidth);
+  cursor += keyHeaderWidth;
+
+  const recordInfo = await readSourceRange(source, cursor, recordInfoCompressedSize);
+  const recordInfoOffsets: Array<{ packedSize: number; unpackedSize: number }> = [];
+  let infoCursor = 0;
+  let totalUnpackedSize = 0;
+  for (let index = 0; index < recordBlockCount; index++) {
+    const packedSize = readUnsigned(recordInfo, infoCursor, keyHeaderWidth);
+    infoCursor += keyHeaderWidth;
+    const unpackedSize = readUnsigned(recordInfo, infoCursor, keyHeaderWidth);
+    infoCursor += keyHeaderWidth;
+    recordInfoOffsets.push({ packedSize, unpackedSize });
+    totalUnpackedSize += unpackedSize;
+  }
+  cursor += recordInfoCompressedSize;
+
+  const definitionEncoding = isUtf16(headerOptions.encoding)
+    ? "utf-16le"
+    : headerOptions.encoding;
+  let keyIndex = 0;
+  let unpackedAccumulator = 0;
+  let compressedBytesRead = 0;
+  for (const info of recordInfoOffsets) {
+    const block = await readSourceRange(
+      source,
+      cursor + compressedBytesRead,
+      info.packedSize,
+    );
+    compressedBytesRead += info.packedSize;
+    const unpacked = decompressBlock(
+      block,
+      info.unpackedSize,
+      headerOptions.encrypt === 1,
+    );
+    const blockStart = unpackedAccumulator;
+    const blockEnd = blockStart + info.unpackedSize;
+    while (keyIndex < keys.length && keys[keyIndex].offset < blockEnd) {
+      const key = keys[keyIndex];
+      const nextOffset = keys[keyIndex + 1]?.offset ?? totalUnpackedSize;
+      if (key.offset >= blockStart) {
+        const start = key.offset - blockStart;
+        const end = Math.min(nextOffset, blockEnd) - blockStart;
+        if (end > start) {
+          await options.onEntry({
+            word: key.word,
+            definition: decodeBytes(unpacked.subarray(start, end), definitionEncoding),
+          });
+        }
+      }
+      keyIndex++;
+    }
+    unpackedAccumulator = blockEnd;
+  }
+  if (compressedBytesRead !== recordBlocksCompressedSize) {
+    throw new Error("MDX 记录块大小不匹配");
+  }
+  if (metadata.entryCount === 0) throw new Error("MDX 词典中没有可用的词条");
+  return metadata;
 }

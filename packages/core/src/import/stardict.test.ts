@@ -10,6 +10,7 @@ import {
   parseJsonDictionaryFile,
   parseStarDictFiles,
   resolveMdxLinkedEntries,
+  streamMdxDictionaryPack,
 } from "./stardict";
 
 const encoder = new TextEncoder();
@@ -26,6 +27,76 @@ function concat(parts: Uint8Array[]): Uint8Array {
 
 function uint32BE(value: number): Uint8Array {
   return new Uint8Array([value >>> 24, (value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff]);
+}
+
+function uint32LE(value: number): Uint8Array {
+  return new Uint8Array([value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, value >>> 24]);
+}
+
+function utf16le(value: string): Uint8Array {
+  const bytes = new Uint8Array(value.length * 2);
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    bytes[index * 2] = code & 0xff;
+    bytes[index * 2 + 1] = code >>> 8;
+  }
+  return bytes;
+}
+
+function makeUncompressedMdx() {
+  const header = utf16le(
+    '<Dictionary GeneratedByEngineVersion="1.2" RequiredEngineVersion="1.2" Encrypted="No" Encoding="UTF-8" Title="Stream Test"/>',
+  );
+  const definitions = [
+    encoder.encode("a hue"),
+    encoder.encode("the second letter"),
+    encoder.encode("@@@LINK=alpha"),
+  ];
+  const dictionaryData = concat(definitions);
+  const words = ["alpha", "beta", "gamma"];
+  const offsets = [0, definitions[0].length, definitions[0].length + definitions[1].length];
+  const keyData = concat(
+    words.flatMap((word, index) => [
+      uint32BE(offsets[index]),
+      encoder.encode(`${word}\0`),
+    ]),
+  );
+  const uncompressedKeyBlock = concat([uint32LE(0), new Uint8Array(4), keyData]);
+  const keyInfo = concat([
+    uint32BE(words.length),
+    new Uint8Array([words[0].length]),
+    encoder.encode(words[0]),
+    new Uint8Array([words[2].length]),
+    encoder.encode(words[2]),
+    uint32BE(uncompressedKeyBlock.length),
+    uint32BE(keyData.length),
+  ]);
+  const uncompressedRecordBlock = concat([
+    uint32LE(0),
+    new Uint8Array(4),
+    dictionaryData,
+  ]);
+  const recordInfo = concat([
+    uint32BE(uncompressedRecordBlock.length),
+    uint32BE(dictionaryData.length),
+  ]);
+  return concat([
+    uint32BE(header.length),
+    header,
+    new Uint8Array(4),
+    uint32BE(1),
+    uint32BE(words.length),
+    uint32BE(keyInfo.length),
+    uint32BE(uncompressedKeyBlock.length),
+    keyInfo,
+    uncompressedKeyBlock,
+    uint32BE(1),
+    uint32BE(0),
+    uint32BE(recordInfo.length),
+    uint32BE(uncompressedRecordBlock.length),
+    recordInfo,
+    uncompressedRecordBlock,
+  ]);
 }
 
 function makeStarDict(stem = "sample", bookName = "Sample") {
@@ -95,6 +166,36 @@ describe("StarDict import", () => {
       { word: "color", definition: "a hue" },
       { word: "colour", definition: "a hue" },
       { word: "tone", definition: "a hue" },
+    ]);
+  });
+
+  it("streams large MDX dictionaries and resolves links without materializing the source", async () => {
+    const data = makeUncompressedMdx();
+    const chunks: string[] = [];
+    const source = {
+      size: data.length,
+      read: async (offset: number, length: number) => data.subarray(offset, offset + length),
+    };
+    const metadata = await streamMdxDictionaryPack({
+      name: "stream.mdx",
+      source,
+      id: "dict-stream",
+      importedAt: 1,
+      write: (chunk) => chunks.push(chunk),
+    });
+    const pack = JSON.parse(chunks.join("")) as {
+      name: string;
+      entries: Array<{ word: string; definition: string }>;
+      entryCount: number;
+    };
+
+    expect(metadata).toMatchObject({ id: "dict-stream", name: "Stream Test", entryCount: 3 });
+    expect(pack.name).toBe("Stream Test");
+    expect(pack.entryCount).toBe(3);
+    expect(resolveMdxLinkedEntries(pack.entries)).toEqual([
+      { word: "alpha", definition: "a hue" },
+      { word: "beta", definition: "the second letter" },
+      { word: "gamma", definition: "a hue" },
     ]);
   });
 });

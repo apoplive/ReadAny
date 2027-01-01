@@ -5,6 +5,7 @@ import type { ISyncBackend } from "../sync/sync-backend";
 import {
   installDictionaryFiles,
   lookupDictionary,
+  lookupDictionaryWords,
   serializeWordLensGlossary,
   syncDictionaryPacks,
 } from "./dictionary-service";
@@ -150,6 +151,10 @@ describe("dictionary sync", () => {
     await expect(lookupDictionary("word199999")).resolves.toMatchObject({
       matchedWord: "word199999",
       entries: [{ definition: "definition 199999" }],
+    });
+    await expect(lookupDictionaryWords(["word1", "word199998", "missing"])).resolves.toEqual({
+      word1: { matchedWord: "word1", gloss: "definition 1" },
+      word199998: { matchedWord: "word199998", gloss: "definition 199998" },
     });
   });
 
