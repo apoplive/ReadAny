@@ -640,7 +640,8 @@ function DictionarySettingsRow({
               {dictionary.name}
             </Text>
             <Text style={[s.settingLabel, { fontSize: 10, opacity: 0.55 }]}>
-              {dictionary.entryCount.toLocaleString()} {t("dictionary.entries", "词条")} · {dictionary.format.toUpperCase()}
+              {(Number.isFinite(dictionary.entryCount) ? dictionary.entryCount : 0).toLocaleString()}{" "}
+              {t("dictionary.entries", "词条")} · {(dictionary.format || "json").toUpperCase()}
             </Text>
           </View>
           <TouchableOpacity onPress={() => void handleRemove(dictionary.id)} style={{ padding: 6 }}>

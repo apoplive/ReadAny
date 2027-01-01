@@ -184,8 +184,8 @@ export function DictionarySettingsSection() {
               <div className="min-w-0">
                 <div className="truncate text-sm text-foreground">{dictionary.name}</div>
                 <div className="text-[11px] text-muted-foreground">
-                  {dictionary.entryCount.toLocaleString()} {t("dictionary.entries", "词条")} ·{" "}
-                  {dictionary.format.toUpperCase()}
+                  {(Number.isFinite(dictionary.entryCount) ? dictionary.entryCount : 0).toLocaleString()}{" "}
+                  {t("dictionary.entries", "词条")} · {(dictionary.format || "json").toUpperCase()}
                 </div>
               </div>
               <button

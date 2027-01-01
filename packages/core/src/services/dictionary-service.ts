@@ -418,7 +418,13 @@ function parseSyncedDictionaryPackText(text: string, expectedId: string): Dictio
   ) {
     throw new Error("同步词典包格式无效");
   }
-  return parsed as DictionaryPack;
+  return {
+    ...parsed,
+    entryCount:
+      typeof parsed.entryCount === "number" && Number.isFinite(parsed.entryCount)
+        ? parsed.entryCount
+        : parsed.entries.length,
+  } as DictionaryPack;
 }
 
 class StreamingDictionaryPackParser {
@@ -516,6 +522,10 @@ class StreamingDictionaryPackParser {
       id: expectedId,
       name: this.header.name,
       entries: this.entries,
+      entryCount:
+        typeof this.header.entryCount === "number" && Number.isFinite(this.header.entryCount)
+          ? this.header.entryCount
+          : this.entries.length,
       importedAt: importedAt ? Number(importedAt) : Date.now(),
     } as DictionaryPack;
   }

@@ -2,6 +2,34 @@ import { create } from "zustand";
 import type { DictionaryPackMeta, WordLensLevel } from "../types/dictionary";
 import { withPersist } from "./persist";
 
+function normalizeDictionaryMeta(dictionary: Partial<DictionaryPackMeta>): DictionaryPackMeta {
+  const id = typeof dictionary.id === "string" ? dictionary.id : "";
+  const format =
+    dictionary.format === "stardict" ||
+    dictionary.format === "mdx" ||
+    dictionary.format === "json" ||
+    dictionary.format === "tsv"
+      ? dictionary.format
+      : "json";
+  return {
+    id,
+    name: typeof dictionary.name === "string" && dictionary.name ? dictionary.name : id,
+    format,
+    ...(typeof dictionary.language === "string" ? { language: dictionary.language } : {}),
+    entryCount:
+      typeof dictionary.entryCount === "number" && Number.isFinite(dictionary.entryCount)
+        ? Math.max(0, dictionary.entryCount)
+        : 0,
+    importedAt:
+      typeof dictionary.importedAt === "number" && Number.isFinite(dictionary.importedAt)
+        ? dictionary.importedAt
+        : 0,
+    sourceFiles: Array.isArray(dictionary.sourceFiles)
+      ? dictionary.sourceFiles.filter((item): item is string => typeof item === "string")
+      : [],
+  };
+}
+
 export interface DictionaryStoreState {
   dictionaries: DictionaryPackMeta[];
   wordLensEnabled: boolean;
@@ -45,6 +73,13 @@ export const useDictionaryStore = create<DictionaryStoreState>()(
         const state = get();
         return state.bookWordLensSettings[bookId] ?? state.wordLensEnabled;
       },
+    }),
+    undefined,
+    (persisted) => ({
+      ...persisted,
+      dictionaries: Array.isArray(persisted.dictionaries)
+        ? persisted.dictionaries.map(normalizeDictionaryMeta)
+        : [],
     }),
   ),
 );
