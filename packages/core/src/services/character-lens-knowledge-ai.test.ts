@@ -228,6 +228,51 @@ describe("character response compatibility", () => {
     expect(batch.resolutions.every((resolution) => resolution.status === "confirmed")).toBe(true);
   });
 
+  it("adds direct mentions for returned personas omitted from the model mention list", async () => {
+    invokeMock.mockResolvedValue({
+      content: JSON.stringify({
+        scenes: [],
+        personas: [
+          { id: "p1", displayName: "甲", firstQuote: "甲走进来" },
+          { id: "p2", displayName: "乙", firstQuote: "乙坐下" },
+          { id: "p3", displayName: "丙", firstQuote: "丙离开" },
+        ],
+        mentions: [{ id: "m1", text: "甲", occurrence: 0 }],
+        resolutions: [
+          {
+            mentionId: "m1",
+            status: "confirmed",
+            personaId: "p1",
+            basis: "姓名",
+          },
+        ],
+        claims: [],
+        events: [],
+      }),
+    });
+
+    const batch = await analyzeCharacterKnowledgeWithAI({
+      aiConfig: {} as unknown as AIConfig,
+      bookId: "book",
+      bookVersion: "version-1",
+      sectionIndex: 0,
+      chapterTitle: "Chapter",
+      chapterText: "甲走进来。乙坐下。丙离开。甲又回来了。",
+    });
+
+    for (const persona of batch.personas) {
+      const resolved = batch.resolutions.find(
+        (resolution) =>
+          resolution.personaId === persona.id && resolution.status === "confirmed",
+      );
+      expect(resolved).toBeDefined();
+    }
+    expect(batch.mentions.map((mention) => mention.text)).toEqual(
+      expect.arrayContaining(["甲", "乙", "丙"]),
+    );
+    expect(batch.mentions.filter((mention) => mention.text === "甲")).toHaveLength(2);
+  });
+
   it("keeps source casing when expanding repeated Latin names", async () => {
     invokeMock.mockResolvedValue({
       content: JSON.stringify({

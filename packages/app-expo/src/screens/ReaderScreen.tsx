@@ -377,10 +377,21 @@ export function ReaderScreen({ route, navigation }: Props) {
     currentChapter,
     bookId,
   ]);
-  const characterCardPosition = useMemo(
-    () => ({ ...characterReadingPosition, textOffset: undefined, chapterCompleted: true }),
-    [characterReadingPosition],
-  );
+  const selectedCharacterMention = useMemo(() => {
+    if (!characterKnowledge || !selectedCharacterMentionId) return undefined;
+    return characterKnowledge.mentions[selectedCharacterMentionId];
+  }, [characterKnowledge, selectedCharacterMentionId]);
+  const characterCardPosition = useMemo(() => {
+    if (!selectedCharacterMention) return characterReadingPosition;
+    return {
+      ...characterReadingPosition,
+      sectionIndex: selectedCharacterMention.anchor.sectionIndex,
+      blockIndex: selectedCharacterMention.anchor.blockIndex,
+      startOffset: selectedCharacterMention.anchor.endOffset,
+      textOffset: selectedCharacterMention.anchor.endOffset,
+      chapterCompleted: false,
+    };
+  }, [characterReadingPosition, selectedCharacterMention]);
   const selectedCharacterSummary = useMemo(() => {
     if (!characterKnowledge) return undefined;
     return (
@@ -1133,7 +1144,7 @@ export function ReaderScreen({ route, navigation }: Props) {
     // payload is only sent to the WebView when the visible set actually changes,
     // so page turns never re-walk the whole chapter DOM.
     const injectionPosition = hasKnowledge ? characterReadingPosition : undefined;
-    const injectionProfiles = hasKnowledge
+    const visibleProfiles = hasKnowledge
       ? useCharacterLensStore
           .getState()
           .getVisibleProfiles(
@@ -1142,53 +1153,87 @@ export function ReaderScreen({ route, navigation }: Props) {
             (sectionIndex) => (sectionIndex === currentSectionIndex ? currentChapter : `第 ${sectionIndex + 1} 章`),
           )
       : Object.values(characterProfilesRecord ?? {});
-    if (!injectionProfiles.length) {
+    // Mentions in the current chapter are available to the renderer even when
+    // the page began before the first mention. Identity details and card
+    // summaries remain filtered by the actual reading position.
+    const chapterView = hasKnowledge
+      ? getVisibleCharacterLensView(knowledge!, {
+          ...characterReadingPosition,
+          chapterCompleted: true,
+        })
+      : null;
+    const annotationProfileMap = new Map<
+      string,
+      {
+        personaId: string;
+        name: string;
+        aliases: string[];
+        identity: string;
+      }
+    >();
+    for (const profile of visibleProfiles) {
+      if (!profile.personaId) continue;
+      annotationProfileMap.set(profile.personaId, {
+        personaId: profile.personaId,
+        name: profile.name,
+        aliases: getCharacterNameTerms(profile).filter(
+          (name) => name.toLocaleLowerCase() !== profile.name.toLocaleLowerCase(),
+        ),
+        identity: profile.identity,
+      });
+    }
+    const mentions = chapterView?.mentions.flatMap((mention) => {
+      if (mention.anchor.sectionIndex !== currentSectionIndex) return [];
+      const personaId = mention.resolution.personaId;
+      if (mention.resolution.status !== "confirmed" || !personaId) return [];
+      const persona = knowledge!.personas[personaId];
+      if (!persona) return [];
+      const profile = annotationProfileMap.get(personaId) ?? {
+        personaId,
+        name: persona.displayName,
+        aliases: [],
+        identity: "",
+      };
+      annotationProfileMap.set(personaId, profile);
+      return [
+        {
+          mentionId: mention.id,
+          text: mention.text,
+          personaId,
+          name: profile.name,
+          identity: profile.identity,
+          sectionIndex: mention.anchor.sectionIndex,
+          startOffset: mention.anchor.startOffset,
+          endOffset: mention.anchor.endOffset,
+        },
+      ];
+    });
+    const injectionProfiles = hasKnowledge
+      ? Array.from(annotationProfileMap.values())
+      : visibleProfiles;
+    if (!injectionProfiles.length && !mentions?.length) {
       characterLensPayloadSigRef.current = "";
       bridge.removeCharacterLens();
       return;
     }
-    const profilesById = new Map(
-      injectionProfiles.flatMap((profile) =>
-        profile.personaId ? [[profile.personaId, profile] as const] : [],
-      ),
-    );
-    const mentions = hasKnowledge
-      ? getVisibleCharacterLensView(knowledge!, injectionPosition!).mentions.flatMap(
-          (mention) => {
-            const personaId = mention.resolution.personaId;
-            const profile = personaId ? profilesById.get(personaId) : undefined;
-            if (mention.resolution.status !== "confirmed" || !personaId || !profile) return [];
-            return [
-              {
-                mentionId: mention.id,
-                text: mention.text,
-                personaId,
-                name: profile.name,
-                identity: profile.identity,
-                sectionIndex: mention.anchor.sectionIndex,
-                startOffset: mention.anchor.startOffset,
-                endOffset: mention.anchor.endOffset,
-              },
-            ];
-          },
-        )
-      : undefined;
     const profileSignature = injectionProfiles
-      .map((profile) => `${profile.personaId}:${profile.name}`)
+      .map(
+        (profile) =>
+          `${profile.personaId}:${profile.name}:${profile.aliases.join(",")}:${profile.identity}`,
+      )
       .join("|");
     const mentionSignature = mentions
       ? `${mentions.length}:${mentions[mentions.length - 1]?.mentionId ?? ""}`
       : "none";
-    const payloadSignature = `${currentSectionIndex}#${profileSignature}#${mentionSignature}`;
+    const knowledgeVersion = hasKnowledge ? knowledge!.updatedAt : 0;
+    const payloadSignature = `${currentSectionIndex}#${knowledgeVersion}#${profileSignature}#${mentionSignature}`;
     if (payloadSignature === characterLensPayloadSigRef.current) return;
     characterLensPayloadSigRef.current = payloadSignature;
     bridge.setCharacterLensProfiles(
       injectionProfiles.map((profile) => ({
         personaId: profile.personaId,
         name: profile.name,
-        aliases: getCharacterNameTerms(profile).filter(
-          (name) => name.toLocaleLowerCase() !== profile.name.toLocaleLowerCase(),
-        ),
+        aliases: profile.aliases,
         identity: profile.identity,
       })),
       mentions,

@@ -391,6 +391,7 @@ function normalizeBatch(
   const knownIds = new Set(knownPersonas.map((persona) => persona.id));
   const rawPersonaMap = new Map<string, CharacterPersona>();
   const rawPersonaIds = new Map<string, string>();
+  const returnedPersonaMap = new Map<string, CharacterPersona>();
   const rawPersonaRecords = arrayValue(raw.personas).map(recordValue);
   const inlineIdentities: Array<{
     personaId: string;
@@ -432,6 +433,8 @@ function normalizeBatch(
     const rawId = stringValue(rawPersona.id);
     if (rawId && knownIds.has(rawId)) {
       rawPersonaIds.set(rawId, rawId);
+      const knownPersona = knownPersonas.find((persona) => persona.id === rawId);
+      if (knownPersona) returnedPersonaMap.set(knownPersona.id, knownPersona);
       continue;
     }
     const displayName = stringValue(rawPersona.displayName ?? rawPersona.name).slice(0, 80);
@@ -462,14 +465,16 @@ function normalizeBatch(
       `${anchor.startOffset}`,
     );
     if (rawId) rawPersonaIds.set(rawId, id);
-    rawPersonaMap.set(id, {
+    const persona: CharacterPersona = {
       id,
       displayName,
       firstEvidence: { quote, anchor },
       createdAt: now,
       updatedAt: now,
       origin: "auto",
-    });
+    };
+    rawPersonaMap.set(id, persona);
+    returnedPersonaMap.set(id, persona);
     const identityText = stringValue(
       rawPersona.identity ?? rawPersona.description ?? rawPersona.role ?? rawPersona["身份"],
     );
@@ -519,40 +524,6 @@ function normalizeBatch(
   }
 
   const resolutions: CharacterResolution[] = [];
-  if (arrayValue(raw.mentions).length === 0) {
-    for (const persona of rawPersonaMap.values()) {
-      const anchor = directNameAnchor(persona.displayName);
-      if (!anchor) continue;
-      const mentionId = createCharacterEntityId(
-        "mention",
-        input.bookVersion,
-        `${input.sectionIndex}`,
-        `${anchor.startOffset}`,
-        `${anchor.endOffset}`,
-        persona.displayName,
-      );
-      const resolutionId = createCharacterEntityId("resolution", input.bookVersion, mentionId);
-      mentions.push({
-        id: mentionId,
-        text: persona.displayName,
-        anchor,
-        resolutionId,
-        updatedAt: now,
-        origin: "auto",
-      });
-      resolutions.push({
-        id: resolutionId,
-        mentionId,
-        status: "confirmed",
-        personaId: persona.id,
-        candidates: [],
-        basis: "按人物姓名在正文中的直接出现定位",
-        unlockedAt: anchorUnlock(anchor),
-        updatedAt: now,
-        origin: "auto",
-      });
-    }
-  }
 
   const mentionByRawId = new Map<string, CharacterMention>();
   for (const [rawId, mentionId] of rawMentionToId) {
@@ -599,6 +570,82 @@ function normalizeBatch(
       candidates,
       basis: stringValue(rawResolution.basis),
       unlockedAt: unlockAnchor ? anchorUnlock(unlockAnchor) : anchorUnlock(mention.anchor),
+      updatedAt: now,
+      origin: "auto",
+    });
+  }
+
+  // The model is only asked for representative mentions, and it sometimes
+  // omits a returned persona when it already returned another useful mention.
+  // Fill only personas that have no mention/resolution at all, preserving any
+  // ambiguous or unresolved results produced by the model.
+  const relatedPersonaIds = new Set<string>();
+  for (const resolution of resolutions) {
+    if (resolution.personaId) relatedPersonaIds.add(resolution.personaId);
+    for (const candidate of resolution.candidates) relatedPersonaIds.add(candidate.personaId);
+  }
+  const personaById = new Map<string, CharacterPersona>();
+  for (const persona of [...knownPersonas, ...returnedPersonaMap.values()]) {
+    personaById.set(persona.id, persona);
+  }
+  const personasByName = new Map<string, Set<string>>();
+  for (const persona of personaById.values()) {
+    const normalized = persona.displayName.trim().toLocaleLowerCase();
+    if (!normalized) continue;
+    const ids = personasByName.get(normalized) ?? new Set<string>();
+    ids.add(persona.id);
+    personasByName.set(normalized, ids);
+  }
+  const existingRanges = mentions
+    .filter((mention) => mention.anchor.sectionIndex === input.sectionIndex)
+    .map((mention) => ({
+      startOffset: mention.anchor.startOffset,
+      endOffset: mention.anchor.endOffset,
+    }));
+  for (const persona of returnedPersonaMap.values()) {
+    if (relatedPersonaIds.has(persona.id)) continue;
+    const normalized = persona.displayName.trim().toLocaleLowerCase();
+    if (!normalized || (personasByName.get(normalized)?.size ?? 0) !== 1) continue;
+    const anchor = directNameAnchor(persona.displayName);
+    if (!anchor) continue;
+    if (
+      existingRanges.some(
+        (range) =>
+          anchor.startOffset < range.endOffset && anchor.endOffset > range.startOffset,
+      )
+    ) {
+      continue;
+    }
+    const mentionId = createCharacterEntityId(
+      "mention",
+      input.bookVersion,
+      `${input.sectionIndex}`,
+      `${anchor.startOffset}`,
+      `${anchor.endOffset}`,
+      persona.displayName,
+    );
+    const resolutionId = createCharacterEntityId("resolution", input.bookVersion, mentionId);
+    mentions.push({
+      id: mentionId,
+      text: persona.displayName,
+      anchor,
+      resolutionId,
+      updatedAt: now,
+      origin: "auto",
+    });
+    existingRanges.push({
+      startOffset: anchor.startOffset,
+      endOffset: anchor.endOffset,
+    });
+    relatedPersonaIds.add(persona.id);
+    resolutions.push({
+      id: resolutionId,
+      mentionId,
+      status: "confirmed",
+      personaId: persona.id,
+      candidates: [],
+      basis: "按人物姓名在正文中的直接出现定位",
+      unlockedAt: anchorUnlock(anchor),
       updatedAt: now,
       origin: "auto",
     });
