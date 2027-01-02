@@ -54,7 +54,9 @@ interface ReaderToolbarProps {
   onToggleOriginalVisible: () => void;
   onToggleTranslationVisible: () => void;
   onChapterTranslationReset: () => void;
+  isTocOpen: boolean;
   isChatOpen?: boolean;
+  isFullscreen: boolean;
   isTTSActive?: boolean;
   isFixedLayout?: boolean;
   fixedLayoutZoom?: number;
@@ -92,7 +94,9 @@ export function ReaderToolbar({
   onToggleOriginalVisible,
   onToggleTranslationVisible,
   onChapterTranslationReset,
+  isTocOpen,
   isChatOpen,
+  isFullscreen,
   isTTSActive,
   isFixedLayout = false,
   fixedLayoutZoom = 1,
@@ -150,7 +154,7 @@ export function ReaderToolbar({
 
   return (
     <div
-      className={`absolute left-0 right-0 top-2 z-40 flex h-10 items-center justify-between bg-background/95 backdrop-blur-sm px-2 shadow-sm transition-all duration-300 ${
+      className={`absolute left-0 right-0 top-2 z-40 flex h-10 items-center justify-between gap-2 overflow-x-auto scrollbar-none bg-background/95 backdrop-blur-sm px-2 shadow-sm transition-all duration-300 ${
         isVisible
           ? "translate-y-0 opacity-100 pointer-events-auto"
           : "-translate-y-[calc(100%+0.5rem)] opacity-0 pointer-events-none"
@@ -159,7 +163,7 @@ export function ReaderToolbar({
       onMouseLeave={onMouseLeave}
     >
       {/* Left: back + history back + TOC + notebook */}
-      <div className="flex items-center gap-0.5">
+      <div className="flex shrink-0 items-center gap-0.5">
         <Button
           variant="ghost"
           size="icon"
@@ -195,9 +199,10 @@ export function ReaderToolbar({
         <Button
           variant="ghost"
           size="icon"
-          className="h-7 w-7"
+          className={`h-7 w-7 ${isTocOpen ? "bg-primary/10 text-primary" : ""}`}
           onClick={onToggleToc}
           title={t("reader.toc")}
+          aria-expanded={isTocOpen}
         >
           <List className="h-3.5 w-3.5" />
         </Button>
@@ -234,14 +239,18 @@ export function ReaderToolbar({
       </div>
 
       {/* Center: chapter title */}
-      <div className="absolute inset-x-0 flex justify-center pointer-events-none">
+      <div
+        className={`pointer-events-none absolute inset-x-0 hidden justify-center ${
+          isFixedLayout ? "@min-[960px]/reading:flex" : "@min-[720px]/reading:flex"
+        }`}
+      >
         <span className="max-w-[200px] truncate text-xs text-foreground">
           {tab.chapterTitle || t("reader.untitled")}
         </span>
       </div>
 
       {/* Right: translate + TTS + search + AI chat + settings */}
-      <div className="flex items-center gap-0.5">
+      <div className="flex shrink-0 items-center gap-0.5">
         <ChapterTranslationMenu
           state={chapterTranslationState}
           onStart={onChapterTranslationStart}
@@ -353,7 +362,10 @@ export function ReaderToolbar({
         <Button
           variant="ghost"
           size="icon"
-          className="h-7 w-7"
+          className={`h-7 w-7 ${isFullscreen ? "bg-primary/10 text-primary" : ""}`}
+          aria-label={t("window.enterFullscreen")}
+          aria-pressed={isFullscreen}
+          title={t(isFullscreen ? "window.exitFullscreen" : "window.enterFullscreen")}
           onClick={async () => {
             try {
               const { getCurrentWindow } = await import("@tauri-apps/api/window");

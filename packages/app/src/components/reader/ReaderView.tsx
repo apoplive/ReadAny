@@ -25,6 +25,7 @@ import { useAnnotationStore } from "@/stores/annotation-store";
 import { useAppStore } from "@/stores/app-store";
 import {
   cleanupBookChat,
+  getBookChatTabId,
   openBookChatInTab,
   showBookChatSidebar,
   useBookChatLayoutStore,
@@ -32,6 +33,7 @@ import {
 import { useLibraryStore } from "@/stores/library-store";
 import { useMissingBookPromptStore } from "@/stores/missing-book-prompt-store";
 import { useNotebookStore } from "@/stores/notebook-store";
+import { useReaderLayoutStore } from "@/stores/reader-layout-store";
 import { useReaderStore } from "@/stores/reader-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import { useTTSStore } from "@/stores/tts-store";
@@ -451,6 +453,7 @@ function useAutoHideControls(
 interface ReaderViewProps {
   bookId: string;
   tabId: string;
+  isFullscreen?: boolean;
 }
 
 type TTSSegment = {
@@ -458,7 +461,7 @@ type TTSSegment = {
   cfi: string | null;
 };
 
-export function ReaderView({ bookId, tabId }: ReaderViewProps) {
+export function ReaderView({ bookId, tabId, isFullscreen = false }: ReaderViewProps) {
   const TOOLBAR_PIN_STORAGE_KEY = "readany-reader-toolbar-pinned";
   const readerTab = useReaderStore((s) => s.tabs[tabId]);
   const removeReaderTab = useReaderStore((s) => s.removeTab);
@@ -921,8 +924,10 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   const [selectionPos, setSelectionPos] = useState({ x: 0, y: 0 });
   const [tocItems, setTocItems] = useState<TOCItem[]>([]);
   const [showSearch, setShowSearch] = useState(false);
-  const [showToc, setShowToc] = useState(false);
   const [showStylusAnnotation, setShowStylusAnnotation] = useState(false);
+  const showToc = useReaderLayoutStore((state) => state.tocOpen);
+  const setShowToc = useReaderLayoutStore((state) => state.setTocOpen);
+  const handleToggleToc = useReaderLayoutStore((state) => state.toggleToc);
   const [showTranslation, setShowTranslation] = useState(false);
   const [translationText, setTranslationText] = useState("");
   const [translationPos, setTranslationPos] = useState({ x: 0, y: 0 });
@@ -984,13 +989,11 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   const searchCancelRef = useRef<Promise<void>>(Promise.resolve());
   const [totalPages, setTotalPages] = useState(0);
   const [currentPage, setCurrentPage] = useState(0);
-  const showChat = useBookChatLayoutStore((state) => state.openSidebars[bookId] ?? false);
-  const setShowChat = useCallback(
-    (open: boolean | ((previous: boolean) => boolean)) => {
-      useBookChatLayoutStore.getState().setSidebarOpen(bookId, open);
-    },
-    [bookId],
-  );
+  const chatOpen = useReaderLayoutStore((state) => state.chatOpen);
+  const setShowChat = useReaderLayoutStore((state) => state.setChatOpen);
+  const chatTabId = getBookChatTabId(bookId);
+  const chatInTab = useAppStore((state) => state.tabs.some((tab) => tab.id === chatTabId));
+  const showChat = chatOpen && !chatInTab;
   const setChatHost = useCallback(
     (host: HTMLDivElement | null) => {
       useBookChatLayoutStore.getState().setSidebarHost(bookId, host);
@@ -2180,7 +2183,6 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
       setShowSearch(true);
     }
   }, [showSearch, handleCloseSearch, readerTab?.currentCfi]);
-  const handleToggleToc = useCallback(() => setShowToc((p) => !p), []);
   const handleToggleChat = useCallback(() => {
     if (showChat) setShowChat(false);
     else showBookChatSidebar(bookId);
@@ -3215,7 +3217,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
       {/* TOC sidebar — LEFT side */}
       {showToc && (
         <div
-          className="relative mr-1 flex shrink-0 flex-col overflow-hidden rounded-lg border border-border/60 bg-background shadow-sm"
+          className="relative mr-1 flex min-w-[min(220px,22%)] flex-col overflow-hidden rounded-lg border border-border/60 bg-background shadow-sm"
           style={{ width: tocPanel.width }}
         >
           <ResizeHandle
@@ -3262,7 +3264,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
       />
 
       {/* Main reading area */}
-      <div className="relative flex flex-1 flex-col overflow-hidden rounded-lg border border-border/60 bg-background shadow-sm">
+      <div className="@container/reading relative flex min-w-[min(320px,33%)] flex-1 flex-col overflow-hidden rounded-lg border border-border/60 bg-background shadow-sm">
         {/* Search bar — overlays the header band so opening/closing it never
             resizes the reader and triggers a paginator reflow. */}
         {showSearch && (
@@ -3520,7 +3522,9 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
             onToggleOriginalVisible={chapterTranslation.toggleOriginalVisible}
             onToggleTranslationVisible={chapterTranslation.toggleTranslationVisible}
             onChapterTranslationReset={chapterTranslation.reset}
+            isTocOpen={showToc}
             isChatOpen={showChat}
+            isFullscreen={isFullscreen}
             isTTSActive={showTTS || ttsPlayState !== "stopped"}
             isFixedLayout={isFixedLayout}
             fixedLayoutZoom={fixedLayoutZoom}
@@ -3631,7 +3635,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
       {/* AI Chat sidebar — RIGHT side, resizable */}
       {showChat && (
         <div
-          className="relative ml-1 flex shrink-0 flex-col overflow-hidden rounded-lg border border-border/60 bg-background shadow-sm"
+          className="relative ml-1 flex min-w-[min(200px,20%)] flex-col overflow-hidden rounded-lg border border-border/60 bg-background shadow-sm"
           style={{ width: chatPanel.width }}
         >
           <ResizeHandle
@@ -3696,7 +3700,7 @@ function NotebookSidebarWrapper({
 
   return (
     <div
-      className="relative mr-1 flex shrink-0 flex-col overflow-hidden rounded-lg border border-border/60 bg-background shadow-sm"
+      className="relative mr-1 flex min-w-[min(200px,20%)] flex-col overflow-hidden rounded-lg border border-border/60 bg-background shadow-sm"
       style={{ width: panelWidth }}
     >
       <ResizeHandle

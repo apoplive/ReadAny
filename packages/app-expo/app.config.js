@@ -1,7 +1,7 @@
 const { getAppVariantConfig } = require("./scripts/app-variant");
 
 const variant = getAppVariantConfig();
-const APP_VERSION = "1.3.8-dev2";
+const APP_VERSION = "1.4.0";
 
 function androidVersionCode(version) {
   const match = String(version).match(/^(\d+)\.(\d+)\.(\d+)/);

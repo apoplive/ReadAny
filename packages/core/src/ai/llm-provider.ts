@@ -1,7 +1,7 @@
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import type { AIConfig, AIEndpoint } from "../types";
 import { providerRequiresApiKey } from "../utils";
-import { formatApiHost, getDefaultBaseUrl, usesResponsesApi } from "../utils/api";
+import { formatApiHost, getDefaultBaseUrl } from "../utils/api";
 import { logAIEndpointDebug, summarizeDebugText } from "./request-debug";
 import { resolveModelTemperature } from "./temperature";
 
@@ -861,7 +861,6 @@ export async function createChatModelFromEndpoint(
         ...(isLocalProvider ? { think: true } : {}),
         ...(openRouterReasoning ?? {}),
       };
-
       const baseURL = getEndpointBaseUrl(endpoint);
       const defaultHeaders = getPerplexityDefaultHeaders(baseURL);
 
@@ -876,7 +875,6 @@ export async function createChatModelFromEndpoint(
         temperature,
         maxTokens,
         streaming,
-        useResponsesApi: usesResponsesApi(endpoint, model),
         ...(Object.keys(modelKwargs).length ? { modelKwargs } : {}),
       });
     }
