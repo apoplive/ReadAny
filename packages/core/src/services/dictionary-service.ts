@@ -28,6 +28,7 @@ const GLOSS_INDEX_SUFFIX = ".gloss.json";
 const packCache = new Map<string, DictionaryEntry[]>();
 const lookupCache = new Map<string, DictionaryLookupResult | null>();
 let glossaryCache: Promise<Map<string, string>> | null = null;
+const glossIndexCache = new Map<string, Promise<Map<string, string>>>();
 let dictionaryIndexCache: DictionaryIndex | null = null;
 let dictionaryIndexPromise: Promise<DictionaryIndex> | null = null;
 const MAX_LOOKUP_CACHE_ENTRIES = 256;
@@ -40,6 +41,7 @@ interface DictionaryIndex {
 function clearLookupCache(): void {
   lookupCache.clear();
   glossaryCache = null;
+  glossIndexCache.clear();
   dictionaryIndexCache = null;
   dictionaryIndexPromise = null;
 }
@@ -847,16 +849,13 @@ export async function lookupDictionary(query: string): Promise<DictionaryLookupR
     // On mobile the full dictionary packs can be hundreds of megabytes. Answer
     // the tap instantly from the compact gloss cache and leave the heavy full
     // index unbuilt until it is actually required.
-    const glossary = await getWordLensGlossary();
-    for (const candidate of getLemmaCandidates(normalized)) {
-      const gloss = glossary.get(candidate);
-      if (gloss) {
-        return cacheLookup(normalized, {
-          query,
-          matchedWord: candidate,
-          entries: [{ word: candidate, definition: gloss }],
-        });
-      }
+    const glossMatch = await lookupGlossAcrossDictionaries(getLemmaCandidates(normalized));
+    if (glossMatch) {
+      return cacheLookup(normalized, {
+        query,
+        matchedWord: glossMatch.matched,
+        entries: [{ word: glossMatch.matched, definition: glossMatch.gloss }],
+      });
     }
     return null;
   }
@@ -890,21 +889,39 @@ export async function lookupDictionaryWords(
 ): Promise<Record<string, { matchedWord: string; gloss: string }>> {
   const result: Record<string, { matchedWord: string; gloss: string }> = {};
   if (!queries.length) return result;
-  const glossary = await getWordLensGlossary();
-  const fallbackQueries: string[] = [];
+  const pending = new Map<string, { query: string; candidates: string[] }>();
   for (const query of queries) {
     const normalized = normalizeWord(query);
     if (!normalized) continue;
-    let found = false;
-    for (const candidate of getLemmaCandidates(normalized)) {
-      const gloss = glossary.get(candidate);
-      if (gloss) {
-        result[query] = { matchedWord: candidate, gloss };
-        found = true;
-        break;
+    pending.set(query, {
+      query,
+      candidates: getLemmaCandidates(normalized),
+    });
+  }
+  const dictionaries = useDictionaryStore.getState().dictionaries;
+  for (const dictionary of dictionaries) {
+    if (!pending.size) break;
+    try {
+      const gloss = await getCachedGlossIndex(dictionary.id);
+      for (const [query, item] of pending) {
+        for (const candidate of item.candidates) {
+          const value = gloss.get(candidate);
+          if (value) {
+            result[query] = { matchedWord: candidate, gloss: value };
+            pending.delete(query);
+            break;
+          }
+        }
       }
+    } catch (error) {
+      console.warn(`[Dictionary] Failed to load gloss cache ${dictionary.name}:`, error);
     }
-    if (!found && !WORD_LENS_WORD_PATTERN.test(normalized)) fallbackQueries.push(query);
+    await yieldToEventLoop();
+  }
+  const fallbackQueries: string[] = [];
+  for (const item of pending.values()) {
+    const normalized = normalizeWord(item.query);
+    if (!WORD_LENS_WORD_PATTERN.test(normalized)) fallbackQueries.push(item.query);
   }
   if (fallbackQueries.length) {
     const index = await getDictionaryIndex();
@@ -996,6 +1013,125 @@ function parseGlossCacheText(text: string): Map<string, string> | null {
   return null;
 }
 
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+class StreamingGlossCacheParser {
+  private buffer = "";
+  private position = 0;
+  private started = false;
+  private finished = false;
+  private depth = 0;
+  private inString = false;
+  private escaped = false;
+  private itemStart = 0;
+  private pairs = 0;
+  invalid = false;
+
+  constructor(private readonly onPair: (word: string, gloss: string) => void) {}
+
+  feed(chunk: string): void {
+    this.buffer += chunk;
+    this.drain();
+  }
+
+  end(): void {
+    this.drain();
+    if (!this.started || !this.finished || this.depth !== 0) this.invalid = true;
+  }
+
+  private drain(): void {
+    const buffer = this.buffer;
+    let position = this.position;
+    while (position < buffer.length && !this.invalid) {
+      const char = buffer[position];
+      if (!this.started) {
+        if (/\s/.test(char)) {
+          position += 1;
+          continue;
+        }
+        if (char === "[") {
+          this.started = true;
+          position += 1;
+          continue;
+        }
+        this.invalid = true;
+        break;
+      }
+      if (this.finished) {
+        position += 1;
+        continue;
+      }
+      if (this.depth === 0) {
+        if (/\s|,/.test(char)) {
+          position += 1;
+          continue;
+        }
+        if (char === "]") {
+          this.finished = true;
+          position += 1;
+          continue;
+        }
+        if (char === "[") {
+          this.depth = 1;
+          this.itemStart = position;
+          this.inString = false;
+          this.escaped = false;
+          position += 1;
+          continue;
+        }
+        this.invalid = true;
+        break;
+      }
+      if (this.inString) {
+        if (this.escaped) this.escaped = false;
+        else if (char === "\\") this.escaped = true;
+        else if (char === '"') this.inString = false;
+        position += 1;
+        continue;
+      }
+      if (char === '"') {
+        this.inString = true;
+        position += 1;
+        continue;
+      }
+      if (char === "[") {
+        this.depth += 1;
+        position += 1;
+        continue;
+      }
+      if (char === "]") {
+        this.depth -= 1;
+        position += 1;
+        if (this.depth === 0) {
+          try {
+            const pair = JSON.parse(buffer.slice(this.itemStart, position)) as unknown;
+            if (
+              Array.isArray(pair) &&
+              typeof pair[0] === "string" &&
+              typeof pair[1] === "string"
+            ) {
+              this.onPair(pair[0], pair[1]);
+              this.pairs += 1;
+            }
+          } catch {
+            this.invalid = true;
+          }
+        }
+        continue;
+      }
+      position += 1;
+    }
+    this.buffer = buffer.slice(position);
+    this.position = 0;
+  }
+
+  get pairCount(): number {
+    return this.pairs;
+  }
+}
+
 async function getGlossIndexPath(id: string): Promise<string> {
   const platform = getPlatformService();
   const dir = await getDictionaryDir();
@@ -1033,6 +1169,22 @@ async function buildGlossRecordFromPackFile(id: string): Promise<Map<string, str
 async function ensureGlossIndex(id: string): Promise<Map<string, string>> {
   const platform = getPlatformService();
   const path = await getGlossIndexPath(id);
+  if (platform.readTextFileChunks) {
+    try {
+      const gloss = new Map<string, string>();
+      const parser = new StreamingGlossCacheParser((word, value) => gloss.set(word, value));
+      await platform.readTextFileChunks(
+        path,
+        128 * 1024,
+        (chunk) => parser.feed(chunk),
+        2,
+      );
+      parser.end();
+      if (!parser.invalid) return gloss;
+    } catch {
+      // Missing or invalid cache — rebuild it from the pack below.
+    }
+  }
   if (platform.readTextFile) {
     try {
       const text = await platform.readTextFile(path);
@@ -1049,18 +1201,49 @@ async function ensureGlossIndex(id: string): Promise<Map<string, string>> {
   return gloss;
 }
 
+function getCachedGlossIndex(id: string): Promise<Map<string, string>> {
+  const cached = glossIndexCache.get(id);
+  if (cached) return cached;
+  const pending = ensureGlossIndex(id).catch((error) => {
+    glossIndexCache.delete(id);
+    throw error;
+  });
+  glossIndexCache.set(id, pending);
+  return pending;
+}
+
+async function lookupGlossAcrossDictionaries(
+  candidates: string[],
+): Promise<{ matched: string; gloss: string } | null> {
+  const dictionaries = useDictionaryStore.getState().dictionaries;
+  for (const dictionary of dictionaries) {
+    try {
+      const gloss = await getCachedGlossIndex(dictionary.id);
+      for (const candidate of candidates) {
+        const value = gloss.get(candidate);
+        if (value) return { matched: candidate, gloss: value };
+      }
+    } catch (error) {
+      console.warn(`[Dictionary] Failed to load gloss cache ${dictionary.name}:`, error);
+    }
+    await yieldToEventLoop();
+  }
+  return null;
+}
+
 async function buildWordLensGlossary(): Promise<Map<string, string>> {
   const glossary = new Map<string, string>();
   const dictionaries = useDictionaryStore.getState().dictionaries;
   for (const dictionary of dictionaries) {
     try {
-      const gloss = await ensureGlossIndex(dictionary.id);
+      const gloss = await getCachedGlossIndex(dictionary.id);
       for (const [word, value] of gloss) {
         if (!glossary.has(word)) glossary.set(word, value);
       }
     } catch (error) {
       console.warn(`[Dictionary] Failed to load gloss cache ${dictionary.name}:`, error);
     }
+    await yieldToEventLoop();
   }
   return glossary;
 }

@@ -1091,6 +1091,7 @@ export async function analyzeCharacterKnowledgeWithAI(
     "For every new persona, always include at least one claim with kind=identity describing their role or identity from this chapter, backed by an exact quote. If the chapter gives no identity information, omit the claim instead of inventing one. Record explicit shorter names or nicknames as kind=alias claims.",
     "Use the exact ASCII kind values listed below for claims, scenes, and resolutions.",
     "Separate narrator facts, character testimony, documents, and opinions. Conflicting claims must both be kept.",
+    "Write every persona identity, role description, and claim text in Simplified Chinese, even when the chapter is in another language. Keep names and exact evidence quotes unchanged.",
     "Return only compact JSON with keys: scenes, personas, mentions, resolutions, claims, events.",
     "persona: {id?, displayName, firstQuote, firstOccurrence?}",
     "mention: {id?, text, occurrence?, speakerPersonaId?, sceneId?}",
