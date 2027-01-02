@@ -1235,12 +1235,7 @@ export function ReaderScreen({ route, navigation }: Props) {
           // every section with createDocument up front blocks the WebView on
           // large chapters before the first page can paint.
           if (sectionIndex === currentIndex) {
-            const paragraphs = await bridge.getChapterParagraphs();
-            chapterText = paragraphs
-              .map((paragraph) => paragraph.text)
-              .join("\n")
-              .trim()
-              .slice(0, 100_000);
+            chapterText = (await bridge.getCurrentSectionText(100_000)).trim();
           }
           if (chapterText.trim().length < 40) {
             const sectionTexts = await bridge.getSectionTexts(sectionIndex, sectionIndex);
@@ -1332,7 +1327,7 @@ export function ReaderScreen({ route, navigation }: Props) {
       currentSectionIndex,
       currentChapter,
       characterBookVersion,
-      bridge.getChapterParagraphs,
+      bridge.getCurrentSectionText,
       bridge.getSectionTexts,
       currentChapterCompleted,
       persistCharacterLensChapterNote,

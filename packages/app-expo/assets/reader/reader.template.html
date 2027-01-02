@@ -213,6 +213,7 @@
     let tapNavigationInFlight = false;
     let tapNavigationResetTimer = null;
     let _readerControlsVisible = false;
+    let wordLensRelocateTimer = null;
     let readerElement = null;
     let bookTextMetricsJobId = 0;
     let bookTextMetricsTimer = null;
@@ -1702,6 +1703,14 @@
           });
           if (currentSectionIndex !== previousSectionIndex) {
             refreshUserAnnotations(120);
+          }
+          if (_wordLensEnabled) {
+            _wordLensCandidateQueue = [];
+            if (wordLensRelocateTimer) clearTimeout(wordLensRelocateTimer);
+            wordLensRelocateTimer = setTimeout(function() {
+              wordLensRelocateTimer = null;
+              requestWordLensCandidates();
+            }, 350);
           }
           // Extract text after page render settles
           if (snippetTimer) clearTimeout(snippetTimer);
@@ -4502,6 +4511,21 @@ html, body {
     window.doGetChapterParagraphs = function () {
       handleGetChapterParagraphs();
     };
+    window.doGetCurrentSectionText = function (maxChars, requestId) {
+      try {
+        var doc = getActiveChapterDoc();
+        if (!doc || !doc.body) {
+          postToRN('sectionText', { requestId: requestId || null, text: '', error: 'no document found' });
+          return;
+        }
+        var limit = Math.max(0, Number(maxChars) || 0);
+        var text = String(doc.body.textContent || '').trim();
+        if (limit > 0 && text.length > limit) text = text.slice(0, limit);
+        postToRN('sectionText', { requestId: requestId || null, text: text });
+      } catch (err) {
+        postToRN('sectionText', { requestId: requestId || null, text: '', error: String(err) });
+      }
+    };
     window.doInjectChapterTranslations = function (results, visibility) {
       return handleInjectChapterTranslations(results, visibility);
     };
@@ -5355,6 +5379,8 @@ html, body {
     var _wordLensBatchSeq = 0;
     var _wordLensLevel = 'B1';
     var _wordLensEnabled = false;
+    var _wordLensCandidateQueue = [];
+    var _wordLensInjectTimer = null;
     var _lastWordLensLookupAt = 0;
 
     function wordLensInstallStyle(doc) {
@@ -5421,38 +5447,72 @@ html, body {
 
     function wordLensCollectCandidates() {
       var candidates = [];
-      var maxBatch = 300;
+      var seen = {};
+      var maxBatch = 3000;
       var minLatin = wordLensMinLatin(_wordLensLevel);
       var minCjk = wordLensMinCjk(_wordLensLevel);
-      var docs = getLoadedLensDocs();
-      for (var di = 0; di < docs.length && candidates.length < maxBatch; di++) {
-        var doc = docs[di];
-        if (!doc || !doc.body) continue;
-        var walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, null);
-        var current;
-        while ((current = walker.nextNode()) && candidates.length < maxBatch) {
-          var value = current.nodeValue || '';
-          if (!value.trim()) continue;
-          var parent = current.parentElement;
-          if (!parent || (parent.closest && parent.closest('ruby, rt, rp, script, style, .readany-translation, .' + WORD_LENS_CLASS + ', .' + CHARACTER_LENS_CLASS))) continue;
-          var latinRegex = /[A-Za-z][A-Za-z'’-]*/g;
-          var match;
-          while ((match = latinRegex.exec(value)) && candidates.length < maxBatch) {
-            var latin = match[0].toLowerCase();
-            if (latin.length >= minLatin && !_wordLensQueried[latin] && !_wordLensQueued[latin]) {
-              _wordLensQueued[latin] = true;
-              candidates.push(latin);
-            }
+      var entries = getLoadedLensDocEntries();
+      var entry = null;
+      for (var ei = 0; ei < entries.length; ei++) {
+        if (Number(entries[ei].index) === Number(currentSectionIndex)) {
+          entry = entries[ei];
+          break;
+        }
+      }
+      if (!entry && entries.length) entry = entries[0];
+      if (!entry || !entry.doc || !entry.doc.body) return candidates;
+
+      var doc = entry.doc;
+      var win = doc.defaultView;
+      var renderer = view && view.renderer;
+      var isPaginated = !!(renderer && !renderer.scrolled);
+      var pageSize = renderer ? Number(renderer.size) || 0 : 0;
+      var pageStart = renderer ? Number(renderer.start) || 0 : 0;
+      var viewWidth = win ? win.innerWidth : 0;
+      var viewHeight = win ? win.innerHeight : 0;
+      function isVisibleNode(node) {
+        if (!win) return false;
+        try {
+          var range = doc.createRange();
+          range.selectNodeContents(node);
+          var rect = range.getBoundingClientRect();
+          if (isPaginated && pageSize > 0) {
+            var visibleLeft = pageStart - pageSize;
+            var visibleRight = pageStart;
+            return rect.right > visibleLeft && rect.left < visibleRight && rect.width > 0;
           }
-          for (var i = 0; i < value.length && candidates.length < maxBatch; i++) {
-            if (!/[\u3400-\u9fff]/.test(value.charAt(i))) continue;
-            for (var len = 8; len >= minCjk && i + len <= value.length && candidates.length < maxBatch; len--) {
-              var candidate = value.slice(i, i + len);
-              if (!/^[\u3400-\u9fff]+$/.test(candidate)) continue;
-              if (!_wordLensQueried[candidate] && !_wordLensQueued[candidate]) {
-                _wordLensQueued[candidate] = true;
-                candidates.push(candidate);
-              }
+          return rect.width > 0 && rect.height > 0 &&
+            rect.right > 0 && rect.left < viewWidth &&
+            rect.bottom > 0 && rect.top < viewHeight;
+        } catch (e) {
+          return false;
+        }
+      }
+
+      var walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, null);
+      var current;
+      while ((current = walker.nextNode()) && candidates.length < maxBatch) {
+        var value = current.nodeValue || '';
+        if (!value.trim() || !isVisibleNode(current)) continue;
+        var parent = current.parentElement;
+        if (!parent || (parent.closest && parent.closest('ruby, rt, rp, script, style, .readany-translation, .' + WORD_LENS_CLASS + ', .' + CHARACTER_LENS_CLASS))) continue;
+        var latinRegex = /[A-Za-z][A-Za-z'’-]*/g;
+        var match;
+        while ((match = latinRegex.exec(value)) && candidates.length < maxBatch) {
+          var latin = match[0].toLowerCase();
+          if (latin.length >= minLatin && !_wordLensQueried[latin] && !_wordLensQueued[latin] && !seen[latin]) {
+            seen[latin] = true;
+            candidates.push(latin);
+          }
+        }
+        for (var i = 0; i < value.length && candidates.length < maxBatch; i++) {
+          if (!/[\u3400-\u9fff]/.test(value.charAt(i))) continue;
+          for (var len = 8; len >= minCjk && i + len <= value.length && candidates.length < maxBatch; len--) {
+            var candidate = value.slice(i, i + len);
+            if (!/^[\u3400-\u9fff]+$/.test(candidate)) continue;
+            if (!_wordLensQueried[candidate] && !_wordLensQueued[candidate] && !seen[candidate]) {
+              seen[candidate] = true;
+              candidates.push(candidate);
             }
           }
         }
@@ -5462,19 +5522,34 @@ html, body {
 
     function requestWordLensCandidates() {
       if (!_wordLensEnabled || _wordLensBatchRequestId || candidatesInFlight()) return;
-      var candidates = wordLensCollectCandidates();
-      if (!candidates.length) return;
-      _wordLensBatchWords = candidates;
+      if (!_wordLensCandidateQueue.length) {
+        _wordLensCandidateQueue = wordLensCollectCandidates();
+      }
+      if (!_wordLensCandidateQueue.length) return;
+      var batch = _wordLensCandidateQueue.splice(0, 300);
+      for (var bi = 0; bi < batch.length; bi++) _wordLensQueued[batch[bi]] = true;
+      _wordLensBatchWords = batch;
       _wordLensBatchSeq++;
       _wordLensBatchRequestId = 'word-lens-' + _wordLensBatchSeq;
       postToRN('wordLensLookupBatch', {
         requestId: _wordLensBatchRequestId,
-        words: candidates,
+        words: batch,
       });
     }
 
     function candidatesInFlight() {
       return _wordLensBatchRequestId !== null;
+    }
+
+    function scheduleWordLensInject() {
+      if (_wordLensInjectTimer) return;
+      _wordLensInjectTimer = setTimeout(function() {
+        _wordLensInjectTimer = null;
+        if (!_wordLensEnabled) return;
+        var doc = getCurrentWordLensDoc();
+        if (!doc) return;
+        try { doInjectWordLens(doc); } catch(e) {}
+      }, 350);
     }
 
     window.resolveWordLensLookupBatch = function(requestId, result) {
@@ -5493,14 +5568,11 @@ html, body {
       }
       _wordLensBatchWords = [];
       _wordLensBatchRequestId = null;
-      if (glossaryChanged) {
-        var docs = getLoadedLensDocs();
-        for (var di = 0; di < docs.length; di++) {
-          try { doInjectWordLens(docs[di]); } catch(e) {}
-        }
-      }
+      if (glossaryChanged) scheduleWordLensInject();
       if (candidatesInFlight()) return;
-      setTimeout(requestWordLensCandidates, 300);
+      if (_wordLensCandidateQueue.length) {
+        setTimeout(requestWordLensCandidates, 150);
+      }
     };
 
     function wordLensScan(text, maxTokens) {
@@ -5590,7 +5662,8 @@ html, body {
           ruby.setAttribute('cfi-inert', '');
           ruby.appendChild(doc.createTextNode(token.word));
           var rt = doc.createElement('rt');
-          rt.textContent = token.gloss;
+          var shortGloss = token.gloss.length > 14 ? token.gloss.slice(0, 13) + '…' : token.gloss;
+          rt.textContent = shortGloss;
           ruby.appendChild(rt);
           fragment.appendChild(ruby);
           cursor = token.end;
@@ -5714,6 +5787,7 @@ html, body {
         _wordLensGlossary = parsed && typeof parsed === 'object' ? parsed : {};
         _wordLensQueried = {};
         _wordLensQueued = {};
+        _wordLensCandidateQueue = [];
         _wordLensLevel = level || 'B1';
         _wordLensEnabled = Object.keys(_wordLensGlossary).length > 0;
         var docs = getLoadedLensDocs();
@@ -5728,6 +5802,7 @@ html, body {
       _wordLensGlossary = {};
       _wordLensQueried = {};
       _wordLensQueued = {};
+      _wordLensCandidateQueue = [];
       _wordLensBatchWords = [];
       _wordLensBatchRequestId = null;
       _wordLensLevel = level || 'B1';
@@ -5747,8 +5822,10 @@ html, body {
       _wordLensGlossary = {};
       _wordLensQueried = {};
       _wordLensQueued = {};
+      _wordLensCandidateQueue = [];
       _wordLensBatchWords = [];
       _wordLensBatchRequestId = null;
+      if (_wordLensInjectTimer) { clearTimeout(_wordLensInjectTimer); _wordLensInjectTimer = null; }
       var docs = getLoadedLensDocs();
       for (var i = 0; i < docs.length; i++) wordLensRemove(docs[i]);
     };

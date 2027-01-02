@@ -137,6 +137,7 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
   const pendingSectionTextsResolveRef = useRef(
     new Map<string, (sections: Array<{ index: number; title: string; text: string }>) => void>(),
   );
+  const pendingSectionTextResolveRef = useRef(new Map<string, (text: string) => void>());
 
   // ─── Send commands to WebView ───
 
@@ -619,6 +620,34 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
         if (pendingChapterParagraphsResolveRef.current === resolve) {
           pendingChapterParagraphsResolveRef.current = null;
           resolve([]);
+        }
+      }, 5000);
+    });
+  }, []);
+
+  const getCurrentSectionText = useCallback((maxChars = 100_000) => {
+    return new Promise<string>((resolve) => {
+      const requestId = createRequestId("current-section-text");
+      pendingSectionTextResolveRef.current.set(requestId, resolve);
+      webViewRef.current?.injectJavaScript(`
+        (function() {
+          try {
+            if (window.doGetCurrentSectionText) {
+              window.doGetCurrentSectionText(${Math.max(0, Math.floor(maxChars))}, ${JSON.stringify(requestId)});
+            } else {
+              window.ReactNativeWebView.postMessage(JSON.stringify({type:'sectionText',requestId:${JSON.stringify(requestId)},text:'',error:'doGetCurrentSectionText not defined'}));
+            }
+          } catch(e) {
+            window.ReactNativeWebView.postMessage(JSON.stringify({type:'sectionText',requestId:${JSON.stringify(requestId)},text:'',error:String(e)}));
+          }
+        })();
+        true;
+      `);
+      setTimeout(() => {
+        const pending = pendingSectionTextResolveRef.current.get(requestId);
+        if (pending) {
+          pendingSectionTextResolveRef.current.delete(requestId);
+          pending("");
         }
       }, 5000);
     });
@@ -1112,6 +1141,15 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
             );
           }
           break;
+        case "sectionText": {
+          const requestId = typeof msg.requestId === "string" ? msg.requestId : "";
+          const resolve = pendingSectionTextResolveRef.current.get(requestId);
+          if (resolve) {
+            pendingSectionTextResolveRef.current.delete(requestId);
+            resolve(typeof msg.text === "string" ? msg.text : "");
+          }
+          break;
+        }
         case "chapterTranslationsInjected":
           {
             const requestId = typeof msg.requestId === "string" ? msg.requestId : null;
@@ -1175,6 +1213,7 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
       setTTSHighlight,
       flashHighlight,
       getChapterParagraphs,
+      getCurrentSectionText,
       injectChapterTranslations,
       removeChapterTranslations,
       setRubyDicts,
@@ -1219,6 +1258,7 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
       setTTSHighlight,
       flashHighlight,
       getChapterParagraphs,
+      getCurrentSectionText,
       injectChapterTranslations,
       removeChapterTranslations,
       setRubyDicts,

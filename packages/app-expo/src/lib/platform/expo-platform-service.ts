@@ -135,16 +135,24 @@ export class ExpoPlatformService implements IPlatformService {
     path: string,
     chunkSize: number,
     onChunk: (chunk: string) => void,
+    yieldDelayMs = 0,
   ): Promise<void> {
     const file = new File(path);
+    const size = file.size;
     const handle = file.open();
     const decoder = new TextDecoder("utf-8");
     try {
-      while (true) {
-        const bytes = handle.readBytes(chunkSize);
+      let offset = 0;
+      while (offset < size) {
+        handle.offset = offset;
+        const bytes = handle.readBytes(Math.min(chunkSize, size - offset));
         if (!bytes.length) break;
+        offset += bytes.length;
         const text = decoder.decode(bytes, { stream: true });
         if (text) onChunk(text);
+        // expo-file-system's handle read is synchronous. Yield after every
+        // chunk so large dictionary packs never monopolize the JS thread.
+        await new Promise<void>((resolve) => setTimeout(resolve, yieldDelayMs));
       }
       const tail = decoder.decode();
       if (tail) onChunk(tail);

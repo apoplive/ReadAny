@@ -97,6 +97,7 @@ export interface IPlatformService {
     path: string,
     chunkSize: number,
     onChunk: (chunk: string) => void,
+    yieldDelayMs?: number,
   ): Promise<void>;
   writeTextFileChunks?(
     path: string,

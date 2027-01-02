@@ -527,6 +527,7 @@ export interface StreamMdxDictionaryPackOptions {
   id: string;
   importedAt: number;
   write: (chunk: string) => void;
+  onEntry?: (entry: DictionaryEntry) => void;
 }
 
 export async function streamMdxDictionaryPack(
@@ -549,6 +550,7 @@ export async function streamMdxDictionaryPack(
   const emitEntry = (entry: DictionaryEntry) => {
     emit(`${entryCount ? "," : ""}${JSON.stringify(entry)}`);
     entryCount++;
+    options.onEntry?.(entry);
   };
 
   await scanMdx(source, {

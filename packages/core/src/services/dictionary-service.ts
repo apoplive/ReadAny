@@ -24,10 +24,12 @@ const DICTIONARY_DIR = "dictionaries";
 const REMOTE_DICTIONARY_DIR = "/readany/sync/dictionaries";
 const MAX_MOBILE_DICTIONARY_PACK_BYTES = 16 * 1024 * 1024;
 const OVERSIZED_DICTIONARY_SYNC_KEY = "dictionary_sync_oversized_v1";
+const GLOSS_INDEX_SUFFIX = ".gloss.json";
 const packCache = new Map<string, DictionaryEntry[]>();
 const lookupCache = new Map<string, DictionaryLookupResult | null>();
 let glossaryCache: Promise<Map<string, string>> | null = null;
 let dictionaryIndexCache: DictionaryIndex | null = null;
+let dictionaryIndexPromise: Promise<DictionaryIndex> | null = null;
 const MAX_LOOKUP_CACHE_ENTRIES = 256;
 
 interface DictionaryIndex {
@@ -39,6 +41,7 @@ function clearLookupCache(): void {
   lookupCache.clear();
   glossaryCache = null;
   dictionaryIndexCache = null;
+  dictionaryIndexPromise = null;
 }
 
 function cacheLookup(
@@ -200,6 +203,7 @@ export async function installDictionaryFiles(
       importedAt: Date.now(),
     };
     await writePack(pack);
+    await writeGlossIndexRecord(pack.id, buildGlossMap(pack.entries));
     packCache.set(pack.id, pack.entries);
     const { entries: _entries, ...meta } = pack;
     useDictionaryStore.getState().addDictionary(meta);
@@ -246,6 +250,7 @@ async function installMdxDictionaryPath(file: DictionaryPathFile): Promise<Dicti
         ? (offset, length) => reader!.read(offset, length)
         : (offset, length) => platform.readFileRange!(sourcePath, offset, length),
     };
+    const glossRecord = new Map<string, string>();
     await platform.writeTextFileChunks(outputPath, async (write) => {
       metadata = await streamMdxDictionaryPack({
         name: file.name,
@@ -253,9 +258,13 @@ async function installMdxDictionaryPath(file: DictionaryPathFile): Promise<Dicti
         id,
         importedAt,
         write,
+        onEntry: (entry) => {
+          addGlossEntry(glossRecord, entry);
+        },
       });
     });
     if (!metadata) throw new Error("MDX 词典导入失败");
+    await writeGlossIndexRecord(id, glossRecord);
     useDictionaryStore.getState().addDictionary(metadata);
     clearLookupCache();
     return metadata;
@@ -405,6 +414,7 @@ function isRemoteDictionaryPack(file: RemoteFile): boolean {
   return (
     !file.isDirectory &&
     !file.name.includes("..") &&
+    !/\.gloss\.json$/i.test(file.name) &&
     /^[a-zA-Z0-9][a-zA-Z0-9._-]*\.json$/i.test(file.name)
   );
 }
@@ -428,6 +438,7 @@ function parseSyncedDictionaryPackText(text: string, expectedId: string): Dictio
 }
 
 class StreamingDictionaryPackParser {
+  private onEntry?: (entry: DictionaryEntry) => void;
   private prefix = "";
   private header: Partial<DictionaryPack> = {};
   private entries: DictionaryEntry[] = [];
@@ -438,6 +449,10 @@ class StreamingDictionaryPackParser {
   private inString = false;
   private escaped = false;
   private tail = "";
+
+  constructor(onEntry?: (entry: DictionaryEntry) => void) {
+    this.onEntry = onEntry;
+  }
 
   feed(chunk: string): void {
     if (this.done) {
@@ -498,7 +513,9 @@ class StreamingDictionaryPackParser {
       } else if (char === "}" || char === "]") {
         this.depth--;
         if (this.depth === 0) {
-          this.entries.push(JSON.parse(this.currentEntry) as DictionaryEntry);
+          const entry = JSON.parse(this.currentEntry) as DictionaryEntry;
+          if (this.onEntry) this.onEntry(entry);
+          else this.entries.push(entry);
           this.currentEntry = "";
         }
       }
@@ -674,6 +691,7 @@ export async function syncDictionaryPacks(
         await platform.writeFile(localPath, bytes);
       }
       packCache.set(id, pack.entries);
+      await writeGlossIndexRecord(id, buildGlossMap(pack.entries));
       const { entries: _entries, ...meta } = pack;
       useDictionaryStore.getState().addDictionary(meta);
       downloaded++;
@@ -692,6 +710,51 @@ export async function syncDictionaryPacks(
       // The dictionary was still skipped safely; only the warning can repeat.
     }
   }
+  // Gloss caches are tiny compared to dictionary packs. Prefer syncing them
+  // so a phone never has to re-scan hundreds of megabytes of definitions.
+  const glossDictionaries = useDictionaryStore.getState().dictionaries;
+  for (const dictionary of glossDictionaries) {
+    const localGlossPath = await platform.joinPath(
+      directory,
+      `${dictionary.id}${GLOSS_INDEX_SUFFIX}`,
+    );
+    const remoteGlossPath = `${REMOTE_DICTIONARY_DIR}/${dictionary.id}${GLOSS_INDEX_SUFFIX}`;
+    let hasLocalGloss = false;
+    try {
+      hasLocalGloss = Boolean(await platform.readTextFile(localGlossPath));
+    } catch {
+      hasLocalGloss = false;
+    }
+    if (!hasLocalGloss) {
+      try {
+        const remoteGloss = await backend.get(remoteGlossPath);
+        if (remoteGloss?.length) {
+          await platform.writeFile(localGlossPath, remoteGloss);
+          hasLocalGloss = true;
+        }
+      } catch {
+        // No remote gloss cache yet.
+      }
+    }
+    if (!hasLocalGloss && !platform.isMobile) {
+      try {
+        await ensureGlossIndex(dictionary.id);
+        hasLocalGloss = await platform.exists(localGlossPath);
+      } catch (error) {
+        console.warn(`[DictionarySync] Failed to build gloss cache for ${dictionary.name}:`, error);
+      }
+    }
+    if (!options.receiveOnly && hasLocalGloss) {
+      try {
+        const existingRemote = await backend.get(remoteGlossPath).catch(() => null);
+        if (!existingRemote?.length) {
+          await backend.put(remoteGlossPath, await platform.readFile(localGlossPath));
+        }
+      } catch (error) {
+        console.warn(`[DictionarySync] Failed to upload gloss cache for ${dictionary.name}:`, error);
+      }
+    }
+  }
   clearLookupCache();
   return {
     uploaded,
@@ -707,10 +770,16 @@ export async function removeInstalledDictionary(id: string): Promise<void> {
   const platform = getPlatformService();
   const dir = await getDictionaryDir();
   const path = await platform.joinPath(dir, `${id}.json`);
+  const glossPath = await platform.joinPath(dir, `${id}${GLOSS_INDEX_SUFFIX}`);
   try {
     await platform.deleteFile(path);
   } catch {
     // The metadata can still be removed if the file is already gone.
+  }
+  try {
+    await platform.deleteFile(glossPath);
+  } catch {
+    // The gloss cache may not exist yet.
   }
   packCache.delete(id);
   clearLookupCache();
@@ -733,17 +802,31 @@ async function loadInstalledEntries(): Promise<DictionaryEntry[]> {
 
 async function getDictionaryIndex(): Promise<DictionaryIndex> {
   if (dictionaryIndexCache) return dictionaryIndexCache;
-  const entries = await loadInstalledEntries();
-  const byWord = new Map<string, DictionaryEntry[]>();
-  for (const entry of entries) {
-    const key = normalizeWord(entry.word);
-    if (!key) continue;
-    const current = byWord.get(key);
-    if (current) current.push(entry);
-    else byWord.set(key, [entry]);
+  if (!dictionaryIndexPromise) {
+    dictionaryIndexPromise = (async () => {
+      const entries = await loadInstalledEntries();
+      const byWord = new Map<string, DictionaryEntry[]>();
+      for (let index = 0; index < entries.length; index++) {
+        const entry = entries[index];
+        const key = normalizeWord(entry.word);
+        if (key) {
+          const current = byWord.get(key);
+          if (current) current.push(entry);
+          else byWord.set(key, [entry]);
+        }
+        // Large MDX packs can contain hundreds of thousands of entries. Yield
+        // periodically so word-lens startup never blocks the React Native UI.
+        if ((index + 1) % 1500 === 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        }
+      }
+      dictionaryIndexCache = { entries, byWord };
+      return dictionaryIndexCache;
+    })().finally(() => {
+      dictionaryIndexPromise = null;
+    });
   }
-  dictionaryIndexCache = { entries, byWord };
-  return dictionaryIndexCache;
+  return dictionaryIndexPromise;
 }
 
 function findEntries(index: DictionaryIndex, query: string): DictionaryEntry[] | null {
@@ -759,6 +842,24 @@ export async function lookupDictionary(query: string): Promise<DictionaryLookupR
   const normalized = normalizeWord(query);
   if (!normalized) return null;
   if (lookupCache.has(normalized)) return lookupCache.get(normalized) ?? null;
+  const platform = getPlatformService();
+  if (platform.isMobile && !dictionaryIndexCache) {
+    // On mobile the full dictionary packs can be hundreds of megabytes. Answer
+    // the tap instantly from the compact gloss cache and leave the heavy full
+    // index unbuilt until it is actually required.
+    const glossary = await getWordLensGlossary();
+    for (const candidate of getLemmaCandidates(normalized)) {
+      const gloss = glossary.get(candidate);
+      if (gloss) {
+        return cacheLookup(normalized, {
+          query,
+          matchedWord: candidate,
+          entries: [{ word: candidate, definition: gloss }],
+        });
+      }
+    }
+    return null;
+  }
   const index = await getDictionaryIndex();
   if (!index.entries.length) return cacheLookup(normalized, null);
 
@@ -787,17 +888,34 @@ export async function lookupDictionary(query: string): Promise<DictionaryLookupR
 export async function lookupDictionaryWords(
   queries: string[],
 ): Promise<Record<string, { matchedWord: string; gloss: string }>> {
-  const index = await getDictionaryIndex();
   const result: Record<string, { matchedWord: string; gloss: string }> = {};
+  if (!queries.length) return result;
+  const glossary = await getWordLensGlossary();
+  const fallbackQueries: string[] = [];
   for (const query of queries) {
     const normalized = normalizeWord(query);
     if (!normalized) continue;
-    const match = findEntries(index, normalized);
-    if (!match?.length) continue;
-    result[query] = {
-      matchedWord: match[0].word,
-      gloss: compactGloss(match[0].definition),
-    };
+    let found = false;
+    for (const candidate of getLemmaCandidates(normalized)) {
+      const gloss = glossary.get(candidate);
+      if (gloss) {
+        result[query] = { matchedWord: candidate, gloss };
+        found = true;
+        break;
+      }
+    }
+    if (!found && !WORD_LENS_WORD_PATTERN.test(normalized)) fallbackQueries.push(query);
+  }
+  if (fallbackQueries.length) {
+    const index = await getDictionaryIndex();
+    for (const query of fallbackQueries) {
+      const match = findEntries(index, normalizeWord(query));
+      if (!match?.length) continue;
+      result[query] = {
+        matchedWord: match[0].word,
+        gloss: compactGloss(match[0].definition),
+      };
+    }
   }
   return result;
 }
@@ -811,14 +929,138 @@ function compactGloss(definition: string): string {
   return line.length > 72 ? `${line.slice(0, 69)}…` : line;
 }
 
+const WORD_LENS_WORD_PATTERN = /^[a-z][a-z' -]*$|^[\u3400-\u9fff]{2,12}$/u;
+
+function acceptsWordLensEntry(word: string, gloss: string): boolean {
+  return Boolean(word && gloss && word.length <= 48 && WORD_LENS_WORD_PATTERN.test(word));
+}
+
+function addGlossEntry(
+  target: Map<string, string>,
+  entry: DictionaryEntry,
+  pendingLinks?: Map<string, string>,
+): void {
+  const word = normalizeWord(entry.word);
+  if (!word || target.has(word)) return;
+  if (typeof entry.definition !== "string") return;
+  const linkTarget = /@@@LINK\s*=\s*([^\r\n<]+)/i.exec(entry.definition)?.[1];
+  if (linkTarget) {
+    pendingLinks?.set(word, normalizeWord(linkTarget));
+    return;
+  }
+  const gloss = compactGloss(entry.definition);
+  if (acceptsWordLensEntry(word, gloss)) target.set(word, gloss);
+}
+
+function resolveGlossLinks(
+  gloss: Map<string, string>,
+  pendingLinks: Map<string, string>,
+): void {
+  for (const [word, firstTarget] of pendingLinks) {
+    let target = firstTarget;
+    const visited = new Set<string>();
+    while (target && !visited.has(target)) {
+      visited.add(target);
+      const found = gloss.get(target);
+      if (found) {
+        if (acceptsWordLensEntry(word, found)) gloss.set(word, found);
+        break;
+      }
+      target = pendingLinks.get(target) ?? "";
+    }
+  }
+}
+
+function buildGlossMap(entries: DictionaryEntry[]): Map<string, string> {
+  const gloss = new Map<string, string>();
+  const pendingLinks = new Map<string, string>();
+  for (const entry of entries) addGlossEntry(gloss, entry, pendingLinks);
+  resolveGlossLinks(gloss, pendingLinks);
+  return gloss;
+}
+
+function parseGlossCacheText(text: string): Map<string, string> | null {
+  const parsed = JSON.parse(text) as unknown;
+  if (Array.isArray(parsed)) {
+    const map = new Map<string, string>();
+    for (const pair of parsed) {
+      if (Array.isArray(pair) && typeof pair[0] === "string" && typeof pair[1] === "string") {
+        map.set(pair[0], pair[1]);
+      }
+    }
+    return map;
+  }
+  if (parsed && typeof parsed === "object") {
+    return new Map(Object.entries(parsed as Record<string, string>));
+  }
+  return null;
+}
+
+async function getGlossIndexPath(id: string): Promise<string> {
+  const platform = getPlatformService();
+  const dir = await getDictionaryDir();
+  return platform.joinPath(dir, `${id}${GLOSS_INDEX_SUFFIX}`);
+}
+
+async function writeGlossIndexRecord(id: string, gloss: Map<string, string>): Promise<void> {
+  try {
+    const path = await getGlossIndexPath(id);
+    const text = JSON.stringify(Array.from(gloss.entries()));
+    await getPlatformService().writeTextFile(path, text);
+  } catch (error) {
+    console.warn(`[Dictionary] Failed to write gloss cache ${id}:`, error);
+  }
+}
+
+async function buildGlossRecordFromPackFile(id: string): Promise<Map<string, string>> {
+  const platform = getPlatformService();
+  const dir = await getDictionaryDir();
+  const path = await platform.joinPath(dir, `${id}.json`);
+  const gloss = new Map<string, string>();
+  const pendingLinks = new Map<string, string>();
+  const add = (entry: DictionaryEntry) => addGlossEntry(gloss, entry, pendingLinks);
+  if (platform.readTextFileChunks) {
+    const parser = new StreamingDictionaryPackParser(add);
+    await platform.readTextFileChunks(path, 256 * 1024, (chunk) => parser.feed(chunk), 8);
+  } else {
+    const parsed = parseSyncedDictionaryPackText(await platform.readTextFile(path), id);
+    parsed.entries.forEach(add);
+  }
+  resolveGlossLinks(gloss, pendingLinks);
+  return gloss;
+}
+
+async function ensureGlossIndex(id: string): Promise<Map<string, string>> {
+  const platform = getPlatformService();
+  const path = await getGlossIndexPath(id);
+  if (platform.readTextFile) {
+    try {
+      const text = await platform.readTextFile(path);
+      if (text) {
+        const parsed = parseGlossCacheText(text);
+        if (parsed) return parsed;
+      }
+    } catch {
+      // Missing or invalid cache — rebuild it from the pack below.
+    }
+  }
+  const gloss = await buildGlossRecordFromPackFile(id);
+  await writeGlossIndexRecord(id, gloss);
+  return gloss;
+}
+
 async function buildWordLensGlossary(): Promise<Map<string, string>> {
   const glossary = new Map<string, string>();
-  for (const entry of (await getDictionaryIndex()).entries) {
-    const word = normalizeWord(entry.word);
-    const gloss = compactGloss(entry.definition);
-    if (!word || !gloss || word.length > 48) continue;
-    if (!/^[a-z][a-z' -]*$|^[\u3400-\u9fff]{2,12}$/u.test(word)) continue;
-    if (!glossary.has(word)) glossary.set(word, gloss);
+  const dictionaries = useDictionaryStore.getState().dictionaries;
+  for (const dictionary of dictionaries) {
+    try {
+      const gloss = await ensureGlossIndex(dictionary.id);
+      for (const [word, value] of gloss) {
+        if (!glossary.has(word)) glossary.set(word, value);
+      }
+    } catch (error) {
+      console.warn(`[Dictionary] Failed to load gloss cache ${dictionary.name}:`, error);
+    }
   }
   return glossary;
 }
