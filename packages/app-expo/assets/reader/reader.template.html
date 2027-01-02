@@ -5422,7 +5422,6 @@ html, body {
     function wordLensCollectCandidates() {
       var candidates = [];
       var maxBatch = 300;
-      var maxScanChars = 40000;
       var minLatin = wordLensMinLatin(_wordLensLevel);
       var minCjk = wordLensMinCjk(_wordLensLevel);
       var docs = getLoadedLensDocs();
@@ -5431,11 +5430,9 @@ html, body {
         if (!doc || !doc.body) continue;
         var walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, null);
         var current;
-        var scannedChars = 0;
-        while ((current = walker.nextNode()) && candidates.length < maxBatch && scannedChars < maxScanChars) {
+        while ((current = walker.nextNode()) && candidates.length < maxBatch) {
           var value = current.nodeValue || '';
           if (!value.trim()) continue;
-          scannedChars += value.length;
           var parent = current.parentElement;
           if (!parent || (parent.closest && parent.closest('ruby, rt, rp, script, style, .readany-translation, .' + WORD_LENS_CLASS + ', .' + CHARACTER_LENS_CLASS))) continue;
           var latinRegex = /[A-Za-z][A-Za-z'’-]*/g;
