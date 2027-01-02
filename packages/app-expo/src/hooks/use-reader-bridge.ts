@@ -754,6 +754,22 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
     `);
   }, []);
 
+  const setReaderControlsVisible = useCallback(
+    (visible: boolean) => {
+      webViewRef.current?.injectJavaScript(`
+        (function() {
+          try {
+            if (window.setReaderControlsVisible) {
+              window.setReaderControlsVisible(${visible ? "true" : "false"});
+            }
+          } catch(e) {}
+        })();
+        true;
+      `);
+    },
+    [],
+  );
+
   const clearSelection = useCallback(() => {
     inject("window.doClearSelection && window.doClearSelection()");
   }, [inject]);
@@ -1167,6 +1183,7 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
       setWordLensGlossary,
       setWordLensEnabled,
       removeWordLens,
+      setReaderControlsVisible,
       clearSelection,
       setCharacterLensProfiles,
       removeCharacterLens,
@@ -1210,6 +1227,7 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
       setWordLensGlossary,
       setWordLensEnabled,
       removeWordLens,
+      setReaderControlsVisible,
       clearSelection,
       setCharacterLensProfiles,
       removeCharacterLens,

@@ -1111,6 +1111,11 @@ export function ReaderScreen({ route, navigation }: Props) {
     bridge.removeWordLens,
   ]);
 
+  useEffect(() => {
+    if (!webViewReady) return;
+    bridge.setReaderControlsVisible(showControls);
+  }, [webViewReady, showControls, bridge.setReaderControlsVisible]);
+
   const characterLensPayloadSigRef = useRef("");
   useEffect(() => {
     if (!webViewReady) {
@@ -1219,37 +1224,31 @@ export function ReaderScreen({ route, navigation }: Props) {
       }
 
       try {
-        const sectionTexts = await bridge.getSectionTexts(
-          Math.min(...targetIndexes),
-          Math.max(...targetIndexes),
-        );
-        const currentSection = sectionTexts.find((section) => section.index === currentIndex);
-        let paragraphText = "";
-        if (targetIndexes.includes(currentIndex) && !currentSection?.text.trim()) {
-          const paragraphs = await bridge.getChapterParagraphs();
-          paragraphText = paragraphs
-            .map((paragraph) => paragraph.text)
-            .join("\n")
-            .trim()
-            .slice(0, 100_000);
-        }
-        const indexedSectionTexts = currentSection
-          ? sectionTexts
-          : targetIndexes.includes(currentIndex)
-            ? [
-                ...sectionTexts,
-                {
-                  index: currentIndex,
-                  title: currentChapter || `第 ${currentIndex + 1} 章`,
-                  text: paragraphText,
-                },
-              ].sort((left, right) => left.index - right.index)
-            : sectionTexts;
         for (const sectionIndex of targetIndexes) {
           const store = useCharacterLensStore.getState();
           if (!force && store.isSectionScanned(bookId, sectionIndex)) continue;
-          const section = indexedSectionTexts.find((item) => item.index === sectionIndex);
-          const chapterText = section?.text || (sectionIndex === currentIndex ? paragraphText : "");
+          let chapterTitle =
+            sectionIndex === currentIndex ? currentChapter : `第 ${sectionIndex + 1} 章`;
+          let chapterText = "";
+
+          // Prefer the already-rendered chapter for the current section. Parsing
+          // every section with createDocument up front blocks the WebView on
+          // large chapters before the first page can paint.
+          if (sectionIndex === currentIndex) {
+            const paragraphs = await bridge.getChapterParagraphs();
+            chapterText = paragraphs
+              .map((paragraph) => paragraph.text)
+              .join("\n")
+              .trim()
+              .slice(0, 100_000);
+          }
+          if (chapterText.trim().length < 40) {
+            const sectionTexts = await bridge.getSectionTexts(sectionIndex, sectionIndex);
+            const section = sectionTexts.find((item) => item.index === sectionIndex);
+            if (section?.title) chapterTitle = section.title;
+            chapterText = (section?.text || "").trim().slice(0, 100_000);
+          }
+
           const analysisRunId = `character-run-${sectionIndex}-${Date.now()}`;
           if (chapterText.trim().length < 40) {
             store.saveAnalysisRun(bookId, {
@@ -1265,7 +1264,6 @@ export function ReaderScreen({ route, navigation }: Props) {
             });
             continue;
           }
-          const chapterTitle = section?.title || `第 ${sectionIndex + 1} 章`;
           store.saveAnalysisRun(bookId, {
             id: analysisRunId,
             bookId,
@@ -1343,11 +1341,11 @@ export function ReaderScreen({ route, navigation }: Props) {
 
   useEffect(() => {
     if (!webViewReady || loading || !characterLensEnabled) return;
-    void runCharacterLensAnalysis([
-      currentSectionIndex,
-      currentSectionIndex + 1,
-      currentSectionIndex + 2,
-    ]);
+    void runCharacterLensAnalysis([currentSectionIndex]);
+    const preloadTimer = setTimeout(() => {
+      void runCharacterLensAnalysis([currentSectionIndex + 1, currentSectionIndex + 2]);
+    }, 2800);
+    return () => clearTimeout(preloadTimer);
   }, [webViewReady, loading, characterLensEnabled, currentSectionIndex, runCharacterLensAnalysis]);
 
   const handleManualCharacterLensAnalysis = useCallback(async () => {
