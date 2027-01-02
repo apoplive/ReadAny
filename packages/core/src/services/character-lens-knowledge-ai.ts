@@ -968,9 +968,10 @@ function expandConfirmedMentionOccurrences(
       );
       if (existingMentionIds.has(mentionId)) continue;
       const resolutionId = createCharacterEntityId("resolution", batch.bookVersion, mentionId);
+      const actualText = chapterText.slice(range.startOffset, range.endOffset) || term.value;
       const mention: CharacterMention = {
         id: mentionId,
-        text: term.value,
+        text: actualText,
         anchor,
         resolutionId,
         updatedAt: batch.createdAt,

@@ -509,7 +509,10 @@ export function validateCharacterAnalysisBatch(
       mention.anchor.startOffset,
       mention.anchor.endOffset,
     );
-    if (actual !== mention.text) {
+    if (
+      actual !== mention.text &&
+      actual.toLocaleLowerCase() !== mention.text.toLocaleLowerCase()
+    ) {
       issues.push(`mention ${mention.id}: text does not match source range`);
       return false;
     }

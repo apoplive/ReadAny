@@ -1111,33 +1111,44 @@ export function ReaderScreen({ route, navigation }: Props) {
     bridge.removeWordLens,
   ]);
 
+  const characterLensPayloadSigRef = useRef("");
   useEffect(() => {
-    if (!webViewReady) return;
+    if (!webViewReady) {
+      characterLensPayloadSigRef.current = "";
+      return;
+    }
     const knowledge = useCharacterLensStore.getState().books[bookId]?.knowledge;
     const hasKnowledge = knowledge?.bookVersion === characterBookVersion;
-    if (!hasKnowledge && characterProfiles.length === 0) {
+    if (!hasKnowledge && !characterProfilesRecord) {
+      characterLensPayloadSigRef.current = "";
       bridge.removeCharacterLens();
       return;
     }
-    const injectionPosition = hasKnowledge
-      ? { ...characterReadingPosition, textOffset: undefined, chapterCompleted: true }
-      : characterReadingPosition;
+    // Visibility follows the current reading position (no spoilers), but the
+    // payload is only sent to the WebView when the visible set actually changes,
+    // so page turns never re-walk the whole chapter DOM.
+    const injectionPosition = hasKnowledge ? characterReadingPosition : undefined;
     const injectionProfiles = hasKnowledge
       ? useCharacterLensStore
           .getState()
           .getVisibleProfiles(
             bookId,
-            injectionPosition,
+            injectionPosition!,
             (sectionIndex) => (sectionIndex === currentSectionIndex ? currentChapter : `第 ${sectionIndex + 1} 章`),
           )
-      : characterProfiles;
+      : Object.values(characterProfilesRecord ?? {});
+    if (!injectionProfiles.length) {
+      characterLensPayloadSigRef.current = "";
+      bridge.removeCharacterLens();
+      return;
+    }
     const profilesById = new Map(
       injectionProfiles.flatMap((profile) =>
         profile.personaId ? [[profile.personaId, profile] as const] : [],
       ),
     );
     const mentions = hasKnowledge
-      ? getVisibleCharacterLensView(knowledge, injectionPosition).mentions.flatMap(
+      ? getVisibleCharacterLensView(knowledge!, injectionPosition!).mentions.flatMap(
           (mention) => {
             const personaId = mention.resolution.personaId;
             const profile = personaId ? profilesById.get(personaId) : undefined;
@@ -1157,6 +1168,15 @@ export function ReaderScreen({ route, navigation }: Props) {
           },
         )
       : undefined;
+    const profileSignature = injectionProfiles
+      .map((profile) => `${profile.personaId}:${profile.name}`)
+      .join("|");
+    const mentionSignature = mentions
+      ? `${mentions.length}:${mentions[mentions.length - 1]?.mentionId ?? ""}`
+      : "none";
+    const payloadSignature = `${currentSectionIndex}#${profileSignature}#${mentionSignature}`;
+    if (payloadSignature === characterLensPayloadSigRef.current) return;
+    characterLensPayloadSigRef.current = payloadSignature;
     bridge.setCharacterLensProfiles(
       injectionProfiles.map((profile) => ({
         personaId: profile.personaId,
@@ -1172,12 +1192,12 @@ export function ReaderScreen({ route, navigation }: Props) {
     webViewReady,
     loading,
     currentSectionIndex,
-    currentPage,
-    currentCfi,
     characterBookVersion,
+    characterKnowledge,
+    characterProfilesRecord,
     characterReadingPosition,
-    characterProfiles,
     currentChapter,
+    bookId,
     bridge.removeCharacterLens,
     bridge.setCharacterLensProfiles,
   ]);

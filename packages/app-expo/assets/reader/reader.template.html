@@ -5835,26 +5835,31 @@ html, body {
       annotations.sort(function(a, b) { return Number(a.startOffset) - Number(b.startOffset); });
       var walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, null);
       var textNodes = [];
-      var flatText = '';
+      var textChunks = [];
+      var flatLength = 0;
       var current;
       while ((current = walker.nextNode())) {
         var value = current.nodeValue || '';
         var parent = current.parentElement;
         var skip = !parent || (parent.closest && parent.closest('span.' + CHARACTER_LENS_CLASS + ', rt, rp, script, style, .readany-translation'));
         if (!value || skip) continue;
-        var start = flatText.length;
-        flatText += value;
-        textNodes.push({ node: current, start: start, end: flatText.length });
+        var start = flatLength;
+        textChunks.push(value);
+        flatLength += value.length;
+        textNodes.push({ node: current, start: start, end: flatLength });
       }
       if (!textNodes.length) return;
+      var flatText = textChunks.join('');
+      var lowerFlatText = flatText.toLocaleLowerCase();
       function findNearestOccurrence(text, from, expected) {
         if (!text) return -1;
-        var first = flatText.indexOf(text, from);
+        var needle = text.toLocaleLowerCase();
+        var first = lowerFlatText.indexOf(needle, from);
         if (first < 0) return -1;
         var best = first;
         var bestDistance = Math.abs(first - expected);
         var next = first;
-        while ((next = flatText.indexOf(text, next + 1)) >= 0) {
+        while ((next = lowerFlatText.indexOf(needle, next + 1)) >= 0) {
           var distance = Math.abs(next - expected);
           if (distance < bestDistance) {
             best = next;
@@ -5909,12 +5914,14 @@ html, body {
       }
       for (var n = 0; n < textNodes.length && plannedCount < 600; n++) {
         var source = textNodes[n].node.nodeValue || '';
+        var lowerSource = source.toLocaleLowerCase();
         var intervals = occupiedBySpan[n] || [];
         for (var ni = 0; ni < safeNames.length && plannedCount < 600; ni++) {
           var name = safeNames[ni];
+          var lowerName = name.value.toLocaleLowerCase();
           var from = 0;
           while (from < source.length && plannedCount < 600) {
-            var matchStart = source.indexOf(name.value, from);
+            var matchStart = lowerSource.indexOf(lowerName, from);
             if (matchStart < 0) break;
             var matchEnd = matchStart + name.value.length;
             from = matchStart + Math.max(1, name.value.length);
@@ -5949,7 +5956,7 @@ html, body {
           var annotation = items[m].annotation;
           var start = items[m].start;
           var end = items[m].end;
-          if (start < cursor || end > source.length || source.slice(start, end) !== (annotation.text || '')) continue;
+          if (start < cursor || end > source.length || source.slice(start, end).toLocaleLowerCase() !== (annotation.text || '').toLocaleLowerCase()) continue;
           if (start > cursor) fragment.appendChild(doc.createTextNode(source.slice(cursor, start)));
           var marker = doc.createElement('span');
           marker.className = CHARACTER_LENS_CLASS;
@@ -6007,8 +6014,12 @@ html, body {
       doc.addEventListener('click', emitCharacterLensLookup, true);
     }
 
+    var _characterLensPayloadKey = null;
     window.setCharacterLensProfiles = function(profilesJson, mentionsJson) {
       try {
+        var payloadKey = String(profilesJson) + '\u0000' + String(mentionsJson);
+        if (payloadKey === _characterLensPayloadKey) return;
+        _characterLensPayloadKey = payloadKey;
         var parsed = typeof profilesJson === 'string' ? JSON.parse(profilesJson) : profilesJson;
         _characterLensProfiles = Array.isArray(parsed) ? parsed : [];
         var parsedMentions = typeof mentionsJson === 'string' ? JSON.parse(mentionsJson) : mentionsJson;
@@ -6023,6 +6034,7 @@ html, body {
     };
 
     window.removeCharacterLens = function() {
+      _characterLensPayloadKey = null;
       _characterLensProfiles = [];
       _characterLensMentions = [];
       _characterLensUsesMentions = false;

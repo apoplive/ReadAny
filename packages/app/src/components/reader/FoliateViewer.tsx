@@ -1124,6 +1124,10 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
       [applyWordLensToDoc],
     );
 
+    const characterInjectionCacheRef = useRef(
+      new WeakMap<Document, { signature: string; count: number }>(),
+    );
+
     const refreshCharacterLensDoc = useCallback(
       async (doc: Document, sectionIndex = 0): Promise<number> => {
         installCharacterLensClickHandler(doc, (name, anchor, target) =>
@@ -1174,29 +1178,50 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
                 },
               ];
             });
-          return injectCharacterMentionAnnotationsAsync(
+          const signature = `${annotations
+            .map((item) => `${item.mentionId}:${item.startOffset}:${item.endOffset}:${item.personaId}`)
+            .join("|")}#${profiles
+            .map((profile) => `${profile.personaId}:${profile.name}`)
+            .join("|")}`;
+          const cached = characterInjectionCacheRef.current.get(doc);
+          if (cached && cached.signature === signature) return cached.count;
+          const count = await injectCharacterMentionAnnotationsAsync(
             doc,
             annotations,
             600,
             () => !doc.defaultView || !doc.body?.isConnected,
             profiles,
           );
+          characterInjectionCacheRef.current.set(doc, { signature, count });
+          return count;
         }
         if (knowledge) {
+          characterInjectionCacheRef.current.delete(doc);
           removeCharacterLensAnnotations(doc);
           return 0;
         }
         const profiles = store.getVisibleProfiles(bookKey, position);
         if (!profiles.length) {
+          characterInjectionCacheRef.current.delete(doc);
           removeCharacterLensAnnotations(doc);
           return 0;
         }
-        return injectCharacterLensAnnotationsAsync(
+        const legacySignature = profiles
+          .map((profile) => `${profile.personaId}:${profile.name}`)
+          .join("|");
+        const legacyCached = characterInjectionCacheRef.current.get(doc);
+        if (legacyCached && legacyCached.signature === legacySignature) return legacyCached.count;
+        const legacyCount = await injectCharacterLensAnnotationsAsync(
           doc,
           profiles,
           300,
           () => !doc.defaultView || !doc.body?.isConnected,
         );
+        characterInjectionCacheRef.current.set(doc, {
+          signature: legacySignature,
+          count: legacyCount,
+        });
+        return legacyCount;
       },
       [bookKey, characterBookVersion, characterPosition],
     );
@@ -2699,6 +2724,24 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           while (characterAnalysisInFlightRef.current.has(sectionIndex)) {
             await new Promise((resolve) => setTimeout(resolve, 100));
           }
+          // Reuse the background scan that just finished instead of issuing a
+          // duplicate AI request for the same section.
+          if (store.isSectionScanned(bookKey, sectionIndex)) {
+            const annotationCount = await refreshCharacterLensDoc(doc, sectionIndex);
+            const characterCount = store.getVisibleProfiles(bookKey, {
+              bookVersion: characterBookVersion,
+              sectionIndex,
+              chapterCompleted: true,
+            }).length;
+            onCharacterLensStatusRef.current?.({
+              phase: "complete",
+              sectionIndex,
+              progress: 100,
+              characterCount,
+              annotationCount,
+            });
+            return;
+          }
         }
         characterAnalysisInFlightRef.current.add(sectionIndex);
         const analysisRunId = `character-run-${sectionIndex}-${Date.now()}`;
@@ -2907,6 +2950,11 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
       [analyzeCharacterLensDoc, bookDoc.sections, bookKey],
     );
 
+    const characterSectionIndexRef = useRef<number | undefined>(characterPosition?.sectionIndex);
+    characterSectionIndexRef.current = characterPosition?.sectionIndex;
+    const scheduleCharacterLensRef = useRef(scheduleCharacterLens);
+    scheduleCharacterLensRef.current = scheduleCharacterLens;
+
     useEffect(() => {
       if (!viewReady) return;
       const renderer = viewRef.current?.renderer as
@@ -2916,25 +2964,20 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         doc?: Document;
         index?: number;
       }>;
-      const activeIndex = getActiveRendererSectionIndex(renderer, characterPosition?.sectionIndex);
+      const fallbackSection = characterSectionIndexRef.current;
+      const activeIndex = getActiveRendererSectionIndex(renderer, fallbackSection);
       const content =
         (activeIndex !== null ? contents.find((item) => item.index === activeIndex) : undefined) ??
-        (characterPosition?.sectionIndex !== undefined
-          ? contents.find((item) => item.index === characterPosition.sectionIndex)
+        (fallbackSection !== undefined
+          ? contents.find((item) => item.index === fallbackSection)
           : undefined) ??
         contents[0];
       if (content?.doc) {
         const sectionIndex =
           typeof content.index === "number" ? content.index : (activeIndex ?? 0);
-        scheduleCharacterLens(content.doc as Document, sectionIndex);
+        scheduleCharacterLensRef.current(content.doc as Document, sectionIndex);
       }
-    }, [
-      characterPosition?.chapterCompleted,
-      characterPosition?.sectionIndex,
-      characterPosition?.textOffset,
-      scheduleCharacterLens,
-      viewReady,
-    ]);
+    }, [characterPosition?.sectionIndex, viewReady]);
 
     useEffect(() => {
       analyzeCurrentCharacterLensRef.current = async (force = false) => {

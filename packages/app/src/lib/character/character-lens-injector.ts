@@ -253,10 +253,12 @@ export async function injectCharacterMentionAnnotationsAsync(
       (annotation) =>
         annotation.personaId && annotation.text && annotation.endOffset > annotation.startOffset,
     )
-    .sort((left, right) => left.startOffset - right.startOffset)
-    .slice(0, maxAnnotations);
+    .sort((left, right) => left.startOffset - right.startOffset);
 
-  const termsByNormalized = new Map<string, { value: string; profiles: Map<string, CharacterLensProfile> }>();
+  const termsByNormalized = new Map<
+    string,
+    { value: string; profiles: Map<string, CharacterLensProfile> }
+  >();
   for (const profile of profiles) {
     for (const value of getCharacterNameTerms(profile)) {
       const normalized = value.toLocaleLowerCase();
@@ -285,64 +287,113 @@ export async function injectCharacterMentionAnnotationsAsync(
     }
   }
 
-  let annotated = 0;
-  let processed = 0;
-  for (const entry of nodes) {
-    if (shouldCancel() || !entry.node.isConnected) return annotated;
-    if (annotated >= maxAnnotations) break;
+  const findNodeIndex = (textOffset: number): number => {
+    let low = 0;
+    let high = nodes.length - 1;
+    while (low <= high) {
+      const mid = (low + high) >> 1;
+      const entry = nodes[mid];
+      if (textOffset < entry.start) high = mid - 1;
+      else if (textOffset >= entry.end) low = mid + 1;
+      else return mid;
+    }
+    return -1;
+  };
+
+  const foundNodes = new Set<number>();
+  const nodeOccupied: Uint8Array[] = nodes.map(
+    (entry) => new Uint8Array(entry.node.nodeValue?.length ?? 0),
+  );
+  const nodeMatches: CharacterLensMentionAnnotation[][] = nodes.map(() => []);
+  const lowerSourceCache = new Map<number, string>();
+  const getLowerSource = (index: number): string => {
+    let lower = lowerSourceCache.get(index);
+    if (lower === undefined) {
+      lower = (nodes[index].node.nodeValue ?? "").toLocaleLowerCase();
+      lowerSourceCache.set(index, lower);
+    }
+    return lower;
+  };
+  const hasOverlap = (nodeIndex: number, start: number, end: number): boolean => {
+    const occupied = nodeOccupied[nodeIndex];
+    for (let index = start; index < end; index += 1) {
+      if (occupied[index]) return true;
+    }
+    return false;
+  };
+
+  // Confirmed analysis anchors take priority over name-guessed annotations.
+  let planned = 0;
+  for (const annotation of sorted) {
+    if (planned >= maxAnnotations) break;
+    const nodeIndex = findNodeIndex(annotation.startOffset);
+    if (nodeIndex < 0) continue;
+    const entry = nodes[nodeIndex];
+    if (annotation.endOffset > entry.end) continue;
+    const start = annotation.startOffset - entry.start;
+    const end = annotation.endOffset - entry.start;
     const source = entry.node.nodeValue ?? "";
-    const matches: CharacterLensMentionAnnotation[] = [];
-    for (const annotation of sorted) {
-      if (annotation.startOffset < entry.start || annotation.endOffset > entry.end) continue;
-      const start = annotation.startOffset - entry.start;
-      const end = annotation.endOffset - entry.start;
-      if (source.slice(start, end) !== annotation.text) continue;
-      matches.push(annotation);
-    }
-    const occupied = new Uint8Array(source.length);
-    for (const annotation of matches) {
-      const start = Math.max(0, annotation.startOffset - entry.start);
-      const end = Math.min(source.length, annotation.endOffset - entry.start);
-      occupied.fill(1, start, end);
-    }
+    const actual = source.slice(start, end);
+    if (actual.toLocaleLowerCase() !== annotation.text.toLocaleLowerCase()) continue;
+    if (hasOverlap(nodeIndex, start, end)) continue;
+    nodeOccupied[nodeIndex].fill(1, start, end);
+    nodeMatches[nodeIndex].push({
+      ...annotation,
+      text: actual,
+      startOffset: entry.start + start,
+      endOffset: entry.start + end,
+    });
+    foundNodes.add(nodeIndex);
+    planned += 1;
+  }
+
+  // Fill the remaining budget with unambiguous repeated name occurrences.
+  for (let nodeIndex = 0; nodeIndex < nodes.length && planned < maxAnnotations; nodeIndex += 1) {
+    const source = nodes[nodeIndex].node.nodeValue ?? "";
+    if (!source) continue;
+    const lowerSource = getLowerSource(nodeIndex);
     for (const term of safeTerms) {
+      if (planned >= maxAnnotations) break;
+      const lowerTerm = term.value.toLocaleLowerCase();
+      if (!lowerTerm) continue;
       let from = 0;
-      while (from < source.length) {
-        const start = source.indexOf(term.value, from);
+      while (from < source.length && planned < maxAnnotations) {
+        const start = lowerSource.indexOf(lowerTerm, from);
         if (start < 0) break;
         const end = start + term.value.length;
         from = start + Math.max(1, term.value.length);
-        if (!isBoundaryMatch(source, start, term.value.length, term.value)) continue;
-        let overlaps = false;
-        for (let index = start; index < end; index += 1) {
-          if (occupied[index]) {
-            overlaps = true;
-            break;
-          }
-        }
-        if (overlaps) continue;
-        occupied.fill(1, start, end);
-        matches.push({
+        if (!isBoundaryMatch(source, start, term.value.length, source.slice(start, end))) continue;
+        if (hasOverlap(nodeIndex, start, end)) continue;
+        nodeOccupied[nodeIndex].fill(1, start, end);
+        nodeMatches[nodeIndex].push({
           mentionId: "",
-          text: term.value,
+          text: source.slice(start, end),
           personaId: term.profile.personaId || "",
           name: term.profile.name,
           identity: term.profile.identity,
-          startOffset: entry.start + start,
-          endOffset: entry.start + end,
+          startOffset: nodes[nodeIndex].start + start,
+          endOffset: nodes[nodeIndex].start + end,
         });
+        foundNodes.add(nodeIndex);
+        planned += 1;
       }
     }
-    if (!matches.length) continue;
-    matches.sort((left, right) => left.startOffset - right.startOffset);
+  }
+
+  let annotated = 0;
+  let processed = 0;
+  for (const nodeIndex of Array.from(foundNodes).sort((left, right) => left - right)) {
+    if (shouldCancel()) return annotated;
+    const entry = nodes[nodeIndex];
+    if (!entry.node.isConnected) continue;
+    const source = entry.node.nodeValue ?? "";
+    const matches = nodeMatches[nodeIndex].sort((left, right) => left.startOffset - right.startOffset);
     const fragment = doc.createDocumentFragment();
     let cursor = 0;
     for (const annotation of matches) {
-      if (annotated >= maxAnnotations) break;
       const start = annotation.startOffset - entry.start;
       const end = annotation.endOffset - entry.start;
       if (start < cursor || end > source.length) continue;
-      if (source.slice(start, end) !== annotation.text) continue;
       if (start > cursor) fragment.appendChild(doc.createTextNode(source.slice(cursor, start)));
       const marker = doc.createElement("span");
       marker.className = CLASS_NAME;
@@ -357,6 +408,7 @@ export async function injectCharacterMentionAnnotationsAsync(
       cursor = end;
       annotated += 1;
     }
+    if (!annotated) continue;
     if (cursor < source.length) fragment.appendChild(doc.createTextNode(source.slice(cursor)));
     if (cursor > 0) entry.node.parentNode?.replaceChild(fragment, entry.node);
     processed += 1;

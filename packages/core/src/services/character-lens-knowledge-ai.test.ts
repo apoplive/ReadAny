@@ -228,6 +228,53 @@ describe("character response compatibility", () => {
     expect(batch.resolutions.every((resolution) => resolution.status === "confirmed")).toBe(true);
   });
 
+  it("keeps source casing when expanding repeated Latin names", async () => {
+    invokeMock.mockResolvedValue({
+      content: JSON.stringify({
+        scenes: [],
+        personas: [
+          {
+            id: "p1",
+            displayName: "Elizabeth",
+            firstQuote: "Elizabeth arrived",
+          },
+        ],
+        mentions: [{ id: "m1", text: "Elizabeth", occurrence: 0 }],
+        resolutions: [
+          {
+            mentionId: "m1",
+            status: "confirmed",
+            personaId: "p1",
+            basis: "Full name",
+          },
+        ],
+        claims: [],
+        events: [],
+      }),
+    });
+
+    const chapterText = "Elizabeth arrived. Then ELIZABETH left. Later Elizabeth returned.";
+    const batch = await analyzeCharacterKnowledgeWithAI({
+      aiConfig: {} as unknown as AIConfig,
+      bookId: "book",
+      bookVersion: "version-1",
+      sectionIndex: 0,
+      chapterTitle: "Chapter",
+      chapterText,
+    });
+
+    expect(batch.mentions.map((mention) => mention.text)).toEqual([
+      "Elizabeth",
+      "ELIZABETH",
+      "Elizabeth",
+    ]);
+    for (const mention of batch.mentions) {
+      expect(chapterText.slice(mention.anchor.startOffset, mention.anchor.endOffset)).toBe(
+        mention.text,
+      );
+    }
+  });
+
   it("normalizes Chinese and descriptive claim kinds and infers relation claims", async () => {
     invokeMock.mockResolvedValue({
       content: JSON.stringify({

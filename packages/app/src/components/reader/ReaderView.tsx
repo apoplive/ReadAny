@@ -629,14 +629,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
     }),
     [characterBookVersion, currentChapterCompleted, currentSectionIndex, currentTextOffset],
   );
-  const characterCardPosition = useMemo<CharacterReadingPosition>(
-    () => ({
-      ...characterReadingPosition,
-      textOffset: undefined,
-      chapterCompleted: true,
-    }),
-    [characterReadingPosition],
-  );
+  const characterCardPosition = characterReadingPosition;
   const characterProfiles = useMemo(() => {
     if (characterKnowledge) {
       return buildVisibleCharacterLensProfiles(
